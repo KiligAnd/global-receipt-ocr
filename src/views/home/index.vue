@@ -3,11 +3,13 @@ import { computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useReceiptStore } from '@/stores/receipt'
 import { useExpenseListStore } from '@/stores/expenseList'
+import { useAuthStore } from '@/stores/auth'
 import { COUNTRIES } from '@/config/countries'
 import { fmtForeign } from '@/utils/format'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 
 const router = useRouter()
+const authStore = useAuthStore()
 const receiptStore = useReceiptStore()
 const listStore = useExpenseListStore()
 
@@ -27,7 +29,7 @@ const stats = computed(() => ({
 <template>
   <div class="page-body with-tab">
     <div class="card">
-      <div class="greeting">你好，张明 👋</div>
+      <div class="greeting">你好，{{ authStore.displayName }} 👋</div>
       <div class="greet-sub">
         {{ stats.pending ? `今天有${stats.pending}张票据待确认` : '票据均已确认，无待办' }}
       </div>

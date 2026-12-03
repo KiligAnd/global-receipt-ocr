@@ -8,7 +8,6 @@ import { EXPENSE_TYPES } from '@/config/expenseTypes'
 import { fmtForeign, fmtRmb, DEFAULT_RATES, currencyOf } from '@/utils/format'
 import { useReceiptStore } from '@/stores/receipt'
 import { useExpenseListStore } from '@/stores/expenseList'
-import { saveBlob, api } from '@/services/api'
 
 const router = useRouter()
 const receiptStore = useReceiptStore()
@@ -67,26 +66,12 @@ const items = ref([])
 const title = ref('')
 const submitting = ref(false)
 
-// 汇率来源中文标注（Excel/财务复核时解释"这个汇率是谁给的"）
-const SOURCE_LABELS = { CFETS_MIDDLE: '央行中间价', CFETS_REFERENCE: '中心参考汇率', BOC: '中行折算价', BASE: '本币' }
-function rateSourceLabel(info) {
-  if (!info) return ''
-  const name = SOURCE_LABELS[info.source] || info.source
-  const t = info.fallbackDays > 0 ? `·T-${info.fallbackDays}` : ''
-  return info.rateDate ? `${name} ${info.rateDate}${t}` : name
-}
-
-async function goStep3() {
+function goStep3() {
   if (!selectedIds.value.length) return showToast('请至少勾选一张票据')
-  const country = filters.value.country
-  const fallback = DEFAULT_RATES[currencyOf(country)] ?? 1
-  const rows = candidates.value.filter((r) => selectedIds.value.includes(r.id))
-  // 每行按票据日期取官方汇率（BR-204：日期回退到最近一期已发布值；失败回退本地参考值不阻断）
-  const rates = await Promise.allSettled(rows.map((r) => api.getFxRate({ country, date: r.date })))
-  items.value = rows.map((r, i) => {
-    const hit = rates[i].status === 'fulfilled' ? rates[i].value : null
-    const rate = hit ? hit.rate : fallback
-    return {
+  const rate = DEFAULT_RATES[currencyOf(filters.value.country)] ?? 1
+  items.value = candidates.value
+    .filter((r) => selectedIds.value.includes(r.id))
+    .map((r) => ({
       receiptId: r.id,
       date: r.date,
       desc: r.desc,
@@ -94,11 +79,7 @@ async function goStep3() {
       rate,
       rmb: round2(r.total * rate),
       remark: '',
-      rateInfo: hit
-        ? { source: hit.source, rateDate: hit.rate_date, fallbackDays: hit.fallback_days }
-        : { source: '本地参考值（汇率服务未同步）', rateDate: null, fallbackDays: null },
-    }
-  })
+    }))
   if (!title.value) {
     const now = new Date()
     title.value = `${now.getFullYear()}年${now.getMonth() + 1}月${cur.value.name}出差报销`
@@ -134,26 +115,25 @@ async function saveDraft() {
   }
 }
 
-// 确认导出：二次确认 → 服务端事务级联锁定+下载Excel（BR-303/BR-304/BR-401）
-function submitExport() {
+// 打印：二次确认 → 服务端事务级联锁定（BR-303/BR-304/BR-401）
+function submitPrint() {
   if (!title.value.trim()) return showToast('请填写清单标题')
   if (!items.value.length) return showToast('清单明细为空')
   if (submitting.value) return
   showConfirmDialog({
-    title: '确认导出清单？',
-    message: `导出Excel后清单将锁定不可编辑，${items.value.length}张票据会标记为「已使用」，不可再次报销。`,
-    confirmButtonText: '确认导出',
+    title: '确认打印清单？',
+    message: `打印后清单将锁定不可编辑，${items.value.length}张票据会标记为「已使用」，不可再次报销。`,
+    confirmButtonText: '确认打印',
     cancelButtonText: '再检查下',
   }).then(async () => {
     submitting.value = true
     try {
       const list = await listStore.createList(buildPayload())
-      const file = await listStore.exportList(list.id)
-      saveBlob(file)
-      showToast('Excel已导出！票据已标记为已使用')
+      await listStore.printList(list.id)
+      showToast('清单已提交打印！票据已标记为已使用')
       setTimeout(() => router.replace(`/list/${list.id}`), 900)
     } catch (e) {
-      showToast(e.message || '导出失败')
+      showToast(e.message || '打印失败')
     } finally {
       submitting.value = false
     }
@@ -277,10 +257,7 @@ function goBack() {
                 <td class="tnum">{{ it.date.slice(5) }}</td>
                 <td style="max-width:88px;overflow:hidden;text-overflow:ellipsis" :title="it.desc">{{ it.desc }}</td>
                 <td class="tnum">{{ fmtForeign(it.totalPrice, filters.country) }}</td>
-                <td>
-                  <input v-model="it.rate" type="number" step="0.0001" inputmode="decimal" @input="onRateInput(it)">
-                  <div class="rate-info" :title="rateSourceLabel(it.rateInfo)">{{ rateSourceLabel(it.rateInfo) }}</div>
-                </td>
+                <td><input v-model="it.rate" type="number" step="0.0001" inputmode="decimal" @input="onRateInput(it)"></td>
                 <td class="tnum" style="color:var(--primary);font-weight:600">{{ fmtRmb(it.rmb) }}</td>
                 <td><input v-model="it.remark" type="text" placeholder="备注"></td>
               </tr>
@@ -301,7 +278,7 @@ function goBack() {
           </div>
           <div style="display:flex;gap:8px">
             <button class="btn btn-outline btn-sm" style="padding:10px 16px" @click="saveDraft">保存草稿</button>
-            <button class="btn btn-primary btn-sm" style="padding:10px 16px" :disabled="submitting" @click="submitExport">📊 导出Excel</button>
+            <button class="btn btn-primary btn-sm" style="padding:10px 16px" :disabled="submitting" @click="submitPrint">🖨️ 打印清单</button>
           </div>
         </div>
       </template>
@@ -310,16 +287,3 @@ function goBack() {
     <CountryPicker v-model:show="countryPickerShow" v-model="filters.country" />
   </div>
 </template>
-
-<style scoped>
-/* 汇率来源小字：财务复核时可追溯"这个汇率是谁给的、哪一期" */
-.rate-info {
-  font-size: 10px;
-  color: var(--text-secondary);
-  margin-top: 2px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 96px;
-}
-</style>

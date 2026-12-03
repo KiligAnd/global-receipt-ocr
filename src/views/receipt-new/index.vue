@@ -12,7 +12,7 @@ import { useReceiptStore } from '@/stores/receipt'
 const router = useRouter()
 const receiptStore = useReceiptStore()
 
-const country = ref('ID')
+const country = ref('PH')
 const type = ref('living')
 const SEGMENT_LIMIT = 5
 const images = ref([])          // 压缩后的dataURL数组（顺序=拼接顺序 top→bottom）
@@ -41,7 +41,7 @@ function removeImage(i) {
   images.value.splice(i, 1)
 }
 
-// 开始识别：服务端按顺序落图 + 转发8080拼接识别，失败提示错误信息
+// 开始识别：服务端按顺序落图 + 转发8080拼接识别（未启动时自动降级模拟）
 async function startRecognize() {
   if (!images.value.length || recognizing.value) return
   recognizing.value = true
