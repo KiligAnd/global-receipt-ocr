@@ -1,11 +1,9 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { showToast, showConfirmDialog } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import { typeInfo } from '@/config/expenseTypes'
 import { fmtForeign } from '@/utils/format'
-import { api } from '@/services/api'
 import { useReceiptStore } from '@/stores/receipt'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 
@@ -42,32 +40,6 @@ const REVIEW_BADGES = {
   MANUAL_REVIEW: { cls: 'badge-danger', text: '转人工' },
 }
 const activeDetails = computed(() => (Array.isArray(active.value?.details) ? active.value.details : []))
-
-// 删除票据（仅未使用可删：已锁定/已在清单中由服务端409拦截并提示）
-const deleting = ref(false)
-async function onDelete(r) {
-  if (r.status === 'used') return showToast('票据已随清单导出锁定，请先解散清单')
-  if (deleting.value) return
-  try {
-    await showConfirmDialog({
-      title: '删除票据',
-      message: `确定删除 ${r.num} 吗？\n删除后不可恢复，识别图片将一并清除。`,
-      confirmButtonText: '删除',
-      confirmButtonColor: '#e8463a',
-    })
-  } catch { return }
-  deleting.value = true
-  try {
-    await api.deleteReceipt(r.id)
-    active.value = null
-    showToast(`已删除 ${r.num}`)
-    await receiptStore.fetchReceipts(true)
-  } catch (e) {
-    showToast(e.message || '删除失败')
-  } finally {
-    deleting.value = false
-  }
-}
 
 </script>
 
@@ -110,16 +82,7 @@ async function onDelete(r) {
         <div class="ri-right">
           <div class="ri-amt tnum">{{ fmtForeign(r.total, r.country) }}</div>
           <div class="ri-cur">{{ COUNTRIES[r.country].currency }}</div>
-          <div style="display:flex;align-items:center;gap:6px">
-            <StatusBadge :status="r.status" />
-            <button
-              v-if="r.status !== 'used'"
-              class="ri-del"
-              type="button"
-              aria-label="删除票据"
-              @click.stop="onDelete(r)"
-            >🗑️</button>
-          </div>
+          <StatusBadge :status="r.status" />
         </div>
       </div>
 
@@ -172,32 +135,7 @@ async function onDelete(r) {
         <div v-if="active.status === 'used'" class="detail-row" style="margin-top:8px">
           <span class="dl">所属清单</span><span class="dv tnum" style="color:var(--primary)">{{ active.usedIn }}</span>
         </div>
-
-        <button
-          v-if="active.status !== 'used'"
-          class="btn btn-outline no-print"
-          style="width:100%;margin-top:16px;color:#e8463a;border-color:#e8463a"
-          :disabled="deleting"
-          type="button"
-          @click="onDelete(active)"
-        >🗑️ 删除票据</button>
       </div>
     </van-popup>
   </div>
 </template>
-
-<style scoped>
-.ri-del {
-  flex: none;
-  width: 26px;
-  height: 26px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 13px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius);
-  background: transparent;
-  padding: 0;
-}
-</style>

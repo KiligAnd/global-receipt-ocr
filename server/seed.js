@@ -6,6 +6,7 @@ const day = 86400000
 const RECEIPTS = [
   { id: 'R1', num: 'RC-20260815-001', country: 'JP', type: 'lodging', date: '2026-08-15', desc: '东京新宿华盛顿酒店 住宿费', unitPrice: 15000, total: 15000, status: 'confirmed', usedIn: null, confidence: 90, createdAt: now - 20 * day,
     merchantName: '東京新宿ワシントンホテル',
+    details: JSON.stringify([{ name: '标准双床房 1晚', quantity: 1, unit: '晚', unitPrice: 15000, amount: 15000 }]),
     confidenceLevel: 'high', reviewStatus: 'PASS', warnings: '[]' },
   { id: 'R2', num: 'RC-20260815-002', country: 'JP', type: 'transport', date: '2026-08-15', desc: '东京站-新干线（东京→京都）', unitPrice: 13800, total: 13800, status: 'confirmed', usedIn: null, confidence: 94, createdAt: now - 20 * day },
   { id: 'R3', num: 'RC-20260816-001', country: 'JP', type: 'meal', date: '2026-08-16', desc: '涩谷寿司三味 晚餐', unitPrice: 4200, total: 4200, status: 'confirmed', usedIn: null, confidence: 92, createdAt: now - 19 * day },
@@ -16,11 +17,6 @@ const RECEIPTS = [
   { id: 'R8', num: 'RC-20260811-002', country: 'DE', type: 'transport', date: '2026-08-11', desc: 'DB铁路 法兰克福→慕尼黑', unitPrice: 89, total: 89, status: 'confirmed', usedIn: null, confidence: 93, createdAt: now - 25 * day },
   { id: 'R9', num: 'RC-20260720-001', country: 'US', type: 'lodging', date: '2026-07-20', desc: '纽约曼哈顿希尔顿酒店', unitPrice: 320, total: 320, status: 'used', usedIn: 'EL-20260801-001', confidence: 95, createdAt: now - 45 * day },
   { id: 'R10', num: 'RC-20260720-002', country: 'US', type: 'meal', date: '2026-07-20', desc: 'Shake Shack 午餐', unitPrice: 18, total: 18, status: 'confirmed', usedIn: null, confidence: 90, createdAt: now - 45 * day },
-]
-
-// R1（日本住宿）明细行：明细独立成表后由receipt_items承载
-const R1_ITEMS = [
-  { receiptId: 'R1', name: '标准双床房 1晚', quantity: 1, unit: '晚', unitPrice: 15000, amount: 15000 },
 ]
 
 const LISTS = [
@@ -44,23 +40,17 @@ const LISTS = [
 function insertSeed(db) {
   const insReceipt = db.prepare(`
     INSERT INTO receipts (id, num, country, expense_type, date, description, unit_price, total_price, status, used_in, image_url, ocr_confidence,
-      merchant_name, confidence_level, review_status, warnings, created_at)
+      merchant_name, details, confidence_level, review_status, warnings, created_at)
     VALUES (@id, @num, @country, @type, @date, @desc, @unitPrice, @total, @status, @usedIn, NULL, @confidence,
-      @merchantName, @confidenceLevel, @reviewStatus, @warnings, @createdAt)
-  `)
-  // 明细行独立成表：R1的房费行写入receipt_items（当前值=OCR原值）
-  const insReceiptItem = db.prepare(`
-    INSERT INTO receipt_items (id, receipt_id, line_no, name, quantity, unit, unit_price, amount,
-      ocr_name, ocr_quantity, ocr_unit, ocr_unit_price, ocr_amount, confidence, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      @merchantName, @details, @confidenceLevel, @reviewStatus, @warnings, @createdAt)
   `)
   const insList = db.prepare(`
     INSERT INTO expense_lists (id, num, title, country, status, created_at, printed_at)
     VALUES (@id, @num, @title, @country, @status, @createdAt, @printedAt)
   `)
   const insItem = db.prepare(`
-    INSERT INTO expense_items (id, list_id, receipt_id, date, description, unit_price, total_price, receipt_num, exchange_rate, rmb_amount, remark)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO expense_items (id, list_id, receipt_id, date, description, total_price, receipt_num, exchange_rate, rmb_amount, remark)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
 
   db.transaction(() => {
@@ -69,15 +59,9 @@ function insertSeed(db) {
         ...r,
         // 扩展字段缺省补null（better-sqlite3不接受undefined绑定）
         merchantName: r.merchantName ?? null,
+        details: r.details ?? null,
         confidenceLevel: r.confidenceLevel ?? null, reviewStatus: r.reviewStatus ?? null,
         warnings: r.warnings ?? null,
-      })
-    }
-    if (R1_ITEMS.length) {
-      R1_ITEMS.forEach((it, i) => {
-        insReceiptItem.run(`${it.receiptId}-L${i + 1}`, it.receiptId, i + 1,
-          it.name, it.quantity, it.unit, it.unitPrice, it.amount,
-          it.name, it.quantity, it.unit, it.unitPrice, it.amount, 95, Date.now())
       })
     }
     for (const l of LISTS) {
@@ -85,7 +69,7 @@ function insertSeed(db) {
       l.receiptIds.forEach((rid, i) => {
         const r = RECEIPTS.find((x) => x.id === rid)
         const rmb = Math.round(r.total * l.rate * 100) / 100
-        insItem.run(`${l.id}-I${i + 1}`, l.id, r.id, r.date, r.desc, r.unitPrice, r.total, r.num, l.rate, rmb, l.remarks?.[rid] || '')
+        insItem.run(`${l.id}-I${i + 1}`, l.id, r.id, r.date, r.desc, r.total, r.num, l.rate, rmb, l.remarks?.[rid] || '')
       })
     }
   })()
@@ -102,9 +86,6 @@ export function seedIfEmpty(db) {
 // 演示重置：清空并重新播种
 export function resetDemo(db) {
   db.transaction(() => {
-    // 按外键依赖顺序清理：留痕/明细行 → 清单明细 → 清单 → 票据
-    db.prepare('DELETE FROM receipt_changes').run()
-    db.prepare('DELETE FROM receipt_items').run()
     db.prepare('DELETE FROM expense_items').run()
     db.prepare('DELETE FROM expense_lists').run()
     db.prepare('DELETE FROM receipts').run()

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { showToast, showConfirmDialog } from 'vant'
+import { showToast } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import { typeInfo } from '@/config/expenseTypes'
 import { api } from '@/services/api'
@@ -162,22 +162,6 @@ async function reRecognize() {
   }
 }
 
-// 云端 /invoice/receipt 报文（snake_case契约）：receipt_num不传由云端生成
-function buildInvoicePayload(total) {
-  return {
-    country: draft.value.country,                    // 必填
-    expense_type: typeInfo(draft.value.type).code,   // 必填（8080枚举，通讯/生活映射MEAL）
-    receipt_date: form.date,
-    merchant_name: ocr.value.merchantName ?? null,
-    invoice_no: ocr.value.invoiceNo ?? null,         // L1票号指纹来源（识别不到为null，禁止编造）
-    total_price: total,                              // 必填
-    description: form.desc.trim(),
-    items: cleanDetails().map((d) => ({ name: d.name, quantity: d.quantity, unit_price: d.unitPrice, amount: d.amount })),
-    confidence_level: level.value,
-    warnings: warnings.value,
-  }
-}
-
 async function confirmReceipt() {
   const total = parseFloat(form.total)
   if (!form.desc.trim()) return showToast('请填写消费明细')
@@ -186,25 +170,7 @@ async function confirmReceipt() {
   if (submitting.value) return
   submitting.value = true
   try {
-    // 1. 云端入库：前端直连 /invoice/receipt（Bearer token，本地后端无法替前端保存）
-    // 契约：疑似重复时云端暂不入库（need_confirm=true、receipt_id=null），用户确认后带confirm_duplicate重提才真正入库
-    let inv = await api.submitReceipt(buildInvoicePayload(total))
-    if (inv && inv.need_confirm) {
-      const c = (Array.isArray(inv.duplicate_candidates) ? inv.duplicate_candidates : [])[0] || {}
-      try {
-        await showConfirmDialog({
-          title: '疑似重复报销',
-          message: `该票据与已有票据（${c.receipt_num || '—'} / ${c.receipt_date || '—'} / 金额 ${c.total_price ?? '—'}）高度相似。\n确认仍要报销？`,
-          confirmButtonText: '仍然报销',
-          cancelButtonText: '取消入库',
-        })
-      } catch {
-        return showToast('已取消入库')
-      }
-      inv = await api.submitReceipt({ ...buildInvoicePayload(total), confirm_duplicate: true })
-    }
-    // 2. 本地双写：云端receipt_id作关联字段入库（票据库/清单/Excel导出仍走本地链路）
-    const payload = {
+    const receipt = await receiptStore.confirmDraft({
       country: draft.value.country,
       type: draft.value.type,
       date: form.date,
@@ -212,9 +178,6 @@ async function confirmReceipt() {
       unitPrice: ocr.value.unitPrice ?? null, // 识别值透传（单行明细时为行单价，多行为null）
       total,
       imageUrl: draft.value.imageUrl,
-      imageUrls: segUrls.value, // 服务端据此读盘计算L3图像指纹（同图重传拦截）
-      currency: cur.value.currency,
-      invoiceNo: ocr.value.invoiceNo ?? null, // L1票号指纹来源（引擎识别不到为null，禁止编造）
       // 识别扩展字段透传入库（v2核心要素；low档允许人工修正后入库）
       confidenceScore: score.value,
       merchantName: ocr.value.merchantName ?? null,
@@ -222,28 +185,7 @@ async function confirmReceipt() {
       confidenceLevel: level.value,
       reviewStatus: ocr.value.reviewStatus ?? null, // 服务端按 level 推导（PASS/WARNING/MANUAL_REVIEW）
       warnings: warnings.value,
-      operator: '张明', // 演示账号（疑似重复强制入库留痕用）
-      externalReceiptId: inv?.receipt_id ?? null, // 云端票据关联（双写）
-    }
-    // 不走 store.confirmDraft：本地疑似重复时首次请求返回dup提示而非票据，须先弹窗确认再force重提，避免重复入库
-    let receipt = await api.createReceipt(payload)
-    // 高度疑似重复（未达百分百全等）：二次确认；坚持报销则force入库，信息留痕随清单提示财务
-    if (receipt && receipt.dup) {
-      const d = receipt.dup
-      try {
-        await showConfirmDialog({
-          title: '疑似重复报销',
-          message: `该票据与 ${d.matchedNum}（${d.date || '—'} / 金额 ${d.total}）高度相似。\n确认仍要报销？确认后该提示将随导出清单保留给财务核查。`,
-          confirmButtonText: '仍然报销',
-          cancelButtonText: '取消入库',
-        })
-      } catch {
-        return showToast('已取消入库')
-      }
-      receipt = await api.createReceipt({ ...payload, force: true })
-    }
-    receiptStore.receipts.unshift(receipt)
-    receiptStore.draft = null
+    })
     showToast(`核算成功！票据编号 ${receipt.num}`)
     setTimeout(() => router.replace('/receipts'), 900)
   } catch (e) {

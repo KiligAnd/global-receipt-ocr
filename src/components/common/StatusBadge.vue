@@ -8,8 +8,7 @@ const MAP = {
   confirmed: ['已确认', 'badge-success'],
   used: ['已使用', 'badge-gray'],
   draft: ['草稿', 'badge-gray'],
-  printed: ['已导出', 'badge-primary'],
-  dissolved: ['已解散', 'badge-gray'],
+  printed: ['已打印', 'badge-primary'],
   reviewing: ['审核中', 'badge-warning'],
   archived: ['已归档', 'badge-success'],
 }
