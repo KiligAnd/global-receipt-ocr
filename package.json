@@ -1,0 +1,29 @@
+{
+  "name": "global-receipt-ocr-mobile",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -n web,api -c blue,green \"vite\" \"node server/index.js\"",
+    "dev:web": "vite",
+    "dev:api": "node server/index.js",
+    "test": "node --test server/test/excel.test.js",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@vant/touch-emulator": "^1.1.0",
+    "better-sqlite3": "^12.4.1",
+    "exceljs": "^4.4.0",
+    "express": "^4.21.2",
+    "pinia": "^2.3.1",
+    "vant": "^4.9.19",
+    "vue": "^3.5.13",
+    "vue-router": "^4.5.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.1",
+    "concurrently": "^9.1.2",
+    "vite": "^5.4.11"
+  }
+}

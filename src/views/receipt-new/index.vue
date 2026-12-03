@@ -1,0 +1,193 @@
+<script setup>
+import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { showToast } from 'vant'
+import { COUNTRIES } from '@/config/countries'
+import CountryPicker from '@/components/common/CountryPicker.vue'
+import { typeInfo, typeActions } from '@/config/expenseTypes'
+import { fileToCompressedDataUrl } from '@/utils/image'
+import { api } from '@/services/api'
+import { useReceiptStore } from '@/stores/receipt'
+
+const router = useRouter()
+const receiptStore = useReceiptStore()
+
+const country = ref('ID')
+const type = ref('living')
+const SEGMENT_LIMIT = 5
+const images = ref([])          // 压缩后的dataURL数组（顺序=拼接顺序 top→bottom）
+const recognizing = ref(false)
+const countryPickerShow = ref(false)
+const typePickerShow = ref(false)
+
+const cur = computed(() => COUNTRIES[country.value])
+const curType = computed(() => typeInfo(type.value))
+
+// 多选/追加分段（可多次选择累计，超限截断提示）
+function onPickImage(e) {
+  const files = Array.from(e.target.files || [])
+  e.target.value = '' // 允许重复选择同一文件
+  if (!files.length) return
+  const remain = SEGMENT_LIMIT - images.value.length
+  if (remain <= 0) return showToast(`分段文件超出上限：最多支持${SEGMENT_LIMIT}张`)
+  if (files.length > remain) showToast(`超出上限已截取前${remain}张（最多${SEGMENT_LIMIT}张）`)
+  Promise.all(files.slice(0, remain).map((f) => fileToCompressedDataUrl(f, 1280, 0.85))).then((urls) => {
+    images.value.push(...urls)
+    showToast(`已添加${urls.length}张（共${images.value.length}张分段）`)
+  })
+}
+
+function removeImage(i) {
+  images.value.splice(i, 1)
+}
+
+// 开始识别：服务端按顺序落图 + 转发8080拼接识别，失败提示错误信息
+async function startRecognize() {
+  if (!images.value.length || recognizing.value) return
+  recognizing.value = true
+  try {
+    const data = await api.recognize({
+      images: images.value,
+      country: country.value,
+      type: type.value,
+      currency: cur.value.currency,
+    })
+    receiptStore.setDraft({
+      imageUrl: data.imageUrl,       // 首段（列表/详情展示）
+      imageUrls: data.imageUrls,    // 全部分段（重识别复用）
+      country: country.value,
+      type: type.value,
+      ocr: data.ocr,
+    })
+    router.push('/receipt/confirm')
+  } catch (e) {
+    showToast(e.message || '识别失败，请重试')
+  } finally {
+    recognizing.value = false
+  }
+}
+</script>
+
+<template>
+  <div>
+    <div class="page-header no-print">
+      <button class="btn btn-sm btn-outline back-btn" type="button" @click="router.back()">← 返回</button>
+      <h1>录入票据</h1>
+    </div>
+
+    <div class="page-body">
+      <div class="card">
+        <div class="form-group">
+          <label class="form-label">出差国家</label>
+          <input
+            class="form-input picker-input"
+            readonly
+            :value="`${cur.flag} ${cur.name}`"
+            @click="countryPickerShow = true"
+          >
+        </div>
+        <div class="form-group">
+          <label class="form-label">币种（自动填充）</label>
+          <input class="form-input plain" :value="`${cur.currency} ${cur.name}`" readonly>
+        </div>
+        <div class="form-group" style="margin-bottom:0">
+          <label class="form-label">费用类型</label>
+          <input
+            class="form-input picker-input"
+            readonly
+            :value="`${curType.icon} ${curType.label}`"
+            @click="typePickerShow = true"
+          >
+        </div>
+      </div>
+
+      <div class="card">
+        <label class="form-label">票据图片</label>
+        <div v-if="!images.length" class="upload-zone" @click="$refs.fileInput.click()">
+          <span class="upload-icon">📷</span>
+          <div class="upload-text">拍照或上传票据图片</div>
+          <div class="upload-hint">支持 JPG / PNG，最大10MB</div>
+          <div class="upload-hint">长票据可分段拍摄，最多5张，按添加顺序拼接</div>
+        </div>
+        <!-- 分段缩略图（横滑，序号=拼接顺序 top→bottom） -->
+        <div v-else class="seg-list">
+          <div v-for="(img, i) in images" :key="i" class="seg-item">
+            <img :src="img" :alt="`分段${i + 1}`">
+            <span class="seg-idx">{{ i + 1 }}</span>
+            <button class="seg-del" type="button" @click="removeImage(i)">✕</button>
+          </div>
+          <button v-if="images.length < SEGMENT_LIMIT" class="seg-add" type="button" @click="$refs.fileInput.click()">＋</button>
+        </div>
+        <input ref="fileInput" type="file" accept="image/*" multiple capture="environment" class="hidden" @change="onPickImage">
+      </div>
+
+      <button class="btn btn-primary btn-lg" :disabled="!images.length" @click="startRecognize">🔍 开始识别</button>
+    </div>
+
+    <CountryPicker v-model:show="countryPickerShow" v-model="country" />
+
+    <van-action-sheet
+      v-model:show="typePickerShow"
+      description="选择费用类型"
+      :actions="typeActions"
+      cancel-text="取消"
+      @select="(a) => { type = a.key; typePickerShow = false }"
+    />
+
+    <!-- AI识别中遮罩 -->
+    <div v-if="recognizing" class="scan-mask">
+      <div class="scan-card">
+        <div class="scan-img">
+          <img v-if="images[0]" :src="images[0]" alt="">
+          <div v-else class="ph">🧾</div>
+          <div class="scan-line"></div>
+        </div>
+        <div class="scan-txt">AI 识别中，请稍候…</div>
+        <div class="scan-txt" style="font-size:11px;margin-top:4px">正在提取日期 / 明细 / 金额<template v-if="images.length > 1">（{{ images.length }}段拼接）</template></div>
+        <div class="scan-txt" style="font-size:11px;margin-top:4px;color:var(--text-tertiary)">通常 10 秒内完成，请勿关闭页面</div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+/* 分段缩略图列表（横滑，序号=拼接顺序） */
+.seg-list {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 6px 2px 8px;
+}
+.seg-item { position: relative; flex: 0 0 84px; }
+.seg-item img {
+  width: 84px; height: 84px; object-fit: cover; display: block;
+  border-radius: var(--radius-sm); border: 1px solid var(--border-light);
+}
+.seg-idx {
+  position: absolute; left: 4px; bottom: 4px;
+  width: 17px; height: 17px; border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55); color: #fff; font-size: 10px;
+  display: flex; align-items: center; justify-content: center;
+}
+.seg-del {
+  position: absolute; top: -7px; right: -7px;
+  width: 19px; height: 19px; border-radius: 50%; border: none;
+  background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 11px; line-height: 1;
+  cursor: pointer; display: flex; align-items: center; justify-content: center;
+}
+.seg-add {
+  flex: 0 0 84px; height: 84px;
+  border: 1.5px dashed var(--border-light); border-radius: var(--radius-sm);
+  background: none; color: var(--text-tertiary); font-size: 24px; cursor: pointer;
+}
+
+/* 选择型输入框（下拉箭头视觉） */
+.picker-input {
+  padding-right: 34px;
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%239ca3af' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  cursor: pointer;
+}
+</style>
