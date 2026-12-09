@@ -36,6 +36,13 @@ const showTripFilterPicker = ref(false)
 const showCountryFilter = ref(false)
 const dateDraft = reactive({ from: '', to: '' })
 
+// 年月日滚轮选择：点“开始日期/结束日期”后弹出，替代原生日期输入框
+const showDayPicker = ref(false)
+const pickerTarget = ref('from') // 当前在选的是开始日期还是结束日期
+const pickerValue = ref(['2026', '01', '01']) // van-date-picker 需要字符串数组
+const DAY_PICKER_MIN = new Date(2000, 0, 1)
+const DAY_PICKER_MAX = new Date(2035, 11, 31)
+
 // 输入框被清空时同步清掉已生效的查询词，避免列表还停在上一次结果
 watch(keyword, (v) => {
   if (!v.trim()) appliedKeyword.value = ''
@@ -181,16 +188,40 @@ function applyDate() {
 // 快捷区间：近7天 / 近30天 / 本月
 function pickQuickRange(days) {
   const today = new Date()
-  const fmt = (d) => d.toISOString().slice(0, 10)
   if (days === 0) {
     const first = new Date(today.getFullYear(), today.getMonth(), 1)
-    dateDraft.from = fmt(first)
-    dateDraft.to = fmt(today)
+    dateDraft.from = toDateText(first)
+    dateDraft.to = toDateText(today)
     return
   }
   const start = new Date(today.getTime() - (days - 1) * 86400000)
-  dateDraft.from = fmt(start)
-  dateDraft.to = fmt(today)
+  dateDraft.from = toDateText(start)
+  dateDraft.to = toDateText(today)
+}
+
+// 日期对象 → YYYY-MM-DD（按本地时区，避免 toISOString 在月初/月末偏移一天）
+function toDateText(d) {
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+// 打开滚轮：已有值就定位到已选日期，没选过默认停在今天
+function openDayPicker(target) {
+  pickerTarget.value = target
+  const current = dateDraft[target] ? new Date(`${dateDraft[target]}T00:00:00`) : new Date()
+  const base = Number.isNaN(current.getTime()) ? new Date() : current
+  pickerValue.value = [
+    String(base.getFullYear()),
+    String(base.getMonth() + 1).padStart(2, '0'),
+    String(base.getDate()).padStart(2, '0'),
+  ]
+  showDayPicker.value = true
+}
+
+// 滚轮确定：把 ['2026','12','09'] 拼回 YYYY-MM-DD 写进草稿
+function confirmDay({ selectedValues }) {
+  dateDraft[pickerTarget.value] = selectedValues.join('-')
+  showDayPicker.value = false
 }
 
 // ===== 卡片展示 =====
@@ -706,12 +737,28 @@ async function deleteActive() {
           <button class="af-chip" type="button" @click="dateDraft.from = ''; dateDraft.to = ''">清除</button>
         </div>
         <div class="date-row">
-          <input v-model="dateDraft.from" class="form-input" type="date">
+          <button class="date-pick" :class="{ empty: !dateDraft.from }" type="button" @click="openDayPicker('from')">
+            {{ dateDraft.from || '开始日期' }}
+          </button>
           <span class="date-sep">至</span>
-          <input v-model="dateDraft.to" class="form-input" type="date">
+          <button class="date-pick" :class="{ empty: !dateDraft.to }" type="button" @click="openDayPicker('to')">
+            {{ dateDraft.to || '结束日期' }}
+          </button>
         </div>
         <button class="btn btn-primary" style="width:100%;margin-top:14px" type="button" @click="applyDate">确定</button>
       </div>
+    </van-popup>
+
+    <!-- 年月日滚轮选择（选完回到日期弹层，再点“确定”才生效） -->
+    <van-popup v-model:show="showDayPicker" round position="bottom" style="max-width:420px;left:50%;transform:translateX(-50%)">
+      <van-date-picker
+        v-model="pickerValue"
+        :title="pickerTarget === 'from' ? '选择开始日期' : '选择结束日期'"
+        :min-date="DAY_PICKER_MIN"
+        :max-date="DAY_PICKER_MAX"
+        @confirm="confirmDay"
+        @cancel="showDayPicker = false"
+      />
     </van-popup>
 
     <ExpenseTypePicker v-model:show="showTypeFilter" v-model="types" />
@@ -1113,6 +1160,20 @@ async function deleteActive() {
 .quick-row { display: flex; gap: 8px; margin-bottom: 12px; }
 .date-row { display: flex; align-items: center; gap: 8px; }
 .date-sep { font-size: 12px; color: var(--text-secondary); }
+/* 日期按钮：外观与输入框一致，点击后弹出滚轮 */
+.date-pick {
+  flex: 1;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.date-pick.empty { color: var(--text-tertiary); }
 .has-batch-bar { padding-bottom: 132px; }
 /* 多选时底部有批量栏，隐藏悬浮的“+”避免遮挡 */
 .has-batch-bar .btn-float { display: none; }
