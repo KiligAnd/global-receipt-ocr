@@ -230,15 +230,27 @@ function rateValueText(rate) {
   return `¥${text}`
 }
 
-// 汇率与人民币：已入清单优先用清单汇率与金额；未入清单用参考汇率并标注“参考”
-function rateText(r) {
+// 金额展示：人民币为主，外币为辅
+// 已入清单用清单换算金额；未入清单用参考汇率折算并标注；两者都没有时退回外币
+function moneyOf(r) {
+  if (r.total == null) return { primary: '—', foreign: '', rate: '', ref: false }
+
+  const foreign = `${amountText(r)} ${currencyOf(r)}`
+
   if (r.listRmb != null) {
-    return { text: `${rmbText(r.listRmb)}`, ref: false }
+    return { primary: rmbText(r.listRmb), foreign, rate: '', ref: false }
   }
+
   const rate = rateMap.value[currencyOf(r)]
-  if (!rate || r.total == null) return null
+  if (!rate) return { primary: foreign, foreign: '', rate: '', ref: false }
+
   const rmb = Math.round(Number(r.total) * Number(rate) * 100) / 100
-  return { text: `1 ${currencyOf(r)}≈${rateValueText(rate)} · 参考${rmbText(rmb)}`, ref: true }
+  return {
+    primary: rmbText(rmb),
+    foreign,
+    rate: `1 ${currencyOf(r)}≈${rateValueText(rate)} · 参考`,
+    ref: true,
+  }
 }
 
 const merchantOf = (r) => r.merchantName || '未识别商户'
@@ -619,9 +631,9 @@ async function deleteActive() {
             </button>
           </div>
           <div v-else class="rc-money">
-            <span class="rc-amt">{{ amountText(r) }}</span>
-            <span class="rc-cur">{{ currencyOf(r) }}</span>
-            <span v-if="rateText(r)" class="rc-ref" :class="{ 'is-ref': rateText(r).ref }">{{ rateText(r).text }}</span>
+            <span class="rc-amt">{{ moneyOf(r).primary }}</span>
+            <span v-if="moneyOf(r).foreign" class="rc-cur">{{ moneyOf(r).foreign }}</span>
+            <span v-if="moneyOf(r).rate" class="rc-ref is-ref">{{ moneyOf(r).rate }}</span>
           </div>
         </div>
       </div>
@@ -674,8 +686,12 @@ async function deleteActive() {
         <div class="detail-row"><span class="dl">商户名称</span><span class="dv">{{ dash(active.merchantName) }}</span></div>
         <div class="detail-row"><span class="dl">消费明细</span><span class="dv">{{ active.desc }}</span></div>
         <div class="detail-row">
-          <span class="dl">总价</span>
-          <span class="dv tnum" style="font-weight:700">{{ amountText(active) }} {{ currencyOf(active) }}</span>
+          <span class="dl">票面金额</span>
+          <span class="dv tnum">{{ amountText(active) }} {{ currencyOf(active) }}</span>
+        </div>
+        <div v-if="moneyOf(active).foreign" class="detail-row">
+          <span class="dl">人民币{{ moneyOf(active).ref ? '（参考）' : '' }}</span>
+          <span class="dv tnum" style="font-weight:700;color:var(--primary)">{{ moneyOf(active).primary }}</span>
         </div>
         <div v-if="active.confidenceLevel" class="detail-row">
           <span class="dl">识别分档</span>
