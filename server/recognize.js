@@ -17,6 +17,11 @@ export const MAX_RETRY = RETRY_DELAYS.length
 export function userFacingError(error) {
   const msg = String(error?.message || '')
   if (error?.status === 401) return { code: 'AUTH_EXPIRED', text: '登录已过期，请重新登录', retry: false }
+  // 网络层失败：8080 没起或连不上。Node 的 fetch 只会抛 "fetch failed"，对业务员没有意义
+  const causeCode = String(error?.cause?.code || '')
+  if (/fetch failed|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT/i.test(`${msg} ${causeCode}`)) {
+    return { code: 'OCR_UNREACHABLE', text: '识别服务未启动或不可达（8080），请启动识别服务后重试', retry: true }
+  }
   if (/超时|timeout|aborted/i.test(msg)) return { code: 'TIMEOUT', text: '识别服务繁忙，稍后自动重试', retry: true }
   if (/未返回总金额/.test(msg)) return { code: 'NO_AMOUNT', text: '未能识别金额，请手工录入', retry: false }
   if (/未返回票据|不是票据|无法识别/.test(msg)) return { code: 'NOT_RECEIPT', text: '这张图看不清或不是票据，请重拍', retry: false }
@@ -41,14 +46,17 @@ function saveOcrRun(receiptId, attempt, status, durationMs, error, raw) {
   )
 }
 
-function bumpBatch(batchId, ok) {
+// 批次计数只在票据进入终态时推进：识别成功，或重试耗尽后失败
+// 可重试的失败不计入，否则批次会提前显示“已完成”，而票据还在排队重试
+function bumpBatch(batchId, outcome) {
   if (!batchId) return
+  const failedInc = outcome === 'failed' ? 1 : 0
   db.prepare(`
     UPDATE batches SET
       done_count = done_count + 1,
       failed_count = failed_count + ?
     WHERE id = ?
-  `).run(ok ? 0 : 1, batchId)
+  `).run(failedInc, batchId)
 
   // 全部结束则收尾
   db.prepare(`
@@ -175,7 +183,7 @@ export async function recognizeOne(receiptId, options = {}) {
     saveOcrRun(row.id, attempt, 'failed', 0, error, null)
     db.prepare("UPDATE receipts SET status = 'failed', fail_reason = ?, updated_at = ? WHERE id = ?")
       .run(error.text, Date.now(), row.id)
-    bumpBatch(row.batch_id, false)
+    bumpBatch(row.batch_id, 'failed')
     throw new Error(error.text)
   }
 
@@ -209,8 +217,9 @@ export async function recognizeOne(receiptId, options = {}) {
           UPDATE receipts SET status = 'failed', retry_count = ?, fail_reason = ?, next_retry_at = NULL, updated_at = ?
           WHERE id = ?
         `).run(retryCount, error.text, Date.now(), row.id)
+        // 只有重试耗尽才算本张结束；可重试的失败不推进批次计数
+        bumpBatch(row.batch_id, 'failed')
       }
-      bumpBatch(row.batch_id, false)
       const err = new Error(error.text)
       err.code = error.code
       err.status = 502
@@ -224,7 +233,7 @@ export async function recognizeOne(receiptId, options = {}) {
   const currency = resolveCurrency(ocr.currency, row.currency)
   writeInvoice(row.id, primary, ocr, currency)
   const splits = splitExtraInvoices(row, ocr, currency)
-  bumpBatch(row.batch_id, true)
+  bumpBatch(row.batch_id, 'success')
 
   const updated = db.prepare('SELECT * FROM receipts WHERE id = ?').get(row.id)
   return { skipped: false, receipt: mapReceipt(updated), splits: splits.map((s) => mapReceipt(s)) }

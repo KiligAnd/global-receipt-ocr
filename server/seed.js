@@ -38,7 +38,7 @@ function insertSeed(db) {
   const insList = db.prepare(`
     INSERT INTO expense_lists (id, num, owner_id, title, country, currency, rate_int, rate_source,
       rate_date, status, total_foreign, total_rmb, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'legacy-default', '2026-01-01', ?, 0, 0, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'reference', '2026-01-01', ?, 0, 0, ?, ?)
   `)
   const insItem = db.prepare(`
     INSERT INTO expense_items (id, list_id, receipt_id, seq, bill_date, description,
