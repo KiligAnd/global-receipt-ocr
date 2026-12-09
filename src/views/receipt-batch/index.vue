@@ -218,7 +218,8 @@ function resetBatch() {
             </div>
             <button v-if="images.length < BATCH_LIMIT" class="seg-add" type="button" @click="$refs.fileInput.click()">＋</button>
           </div>
-          <input ref="fileInput" type="file" accept="image/*" multiple capture="environment" class="hidden" @change="onPickImage">
+          <!-- 不设 capture：手机上会弹出“拍照 / 相册 / 文件”选择，而不是直接强制打开相机 -->
+          <input ref="fileInput" type="file" accept="image/*" multiple class="hidden" @change="onPickImage">
         </div>
 
         <button class="btn btn-primary btn-lg" :disabled="!images.length || submitting" @click="startBatch">
