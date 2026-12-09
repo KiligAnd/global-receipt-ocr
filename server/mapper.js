@@ -104,13 +104,18 @@ export function mapTrip(row) {
 }
 
 // 清单：tripIds/trips 保留旧契约（前端行程筛选依赖）
-export function mapList(row) {
-  const items = db.prepare(`
+// options.summary=true 时不查明细，改用路由侧批量统计的 itemCount，供列表页使用
+export function mapList(row, options = {}) {
+  const summary = options.summary === true
+  const stats = options.stats || {}
+
+  const items = summary ? [] : db.prepare(`
     SELECT i.*, r.merchant, r.invoice_no, r.description AS receipt_desc
     FROM expense_items i
     JOIN receipts r ON r.id = i.receipt_id
     WHERE i.list_id = ? ORDER BY i.seq
   `).all(row.id)
+  const itemCount = summary ? (stats.itemCount || 0) : items.length
   const trips = db.prepare(`
     SELECT t.id, t.num, t.title FROM trips t
     JOIN list_trips lt ON lt.trip_id = t.id
@@ -125,6 +130,7 @@ export function mapList(row) {
     currency: row.currency,
     status: row.status,
     createdAt: row.created_at,
+    updatedAt: row.updated_at,
     printedAt: row.printed_at,
     submittedAt: row.submitted_at,
     reviewedAt: row.reviewed_at,
@@ -133,6 +139,12 @@ export function mapList(row) {
     rateRef: fromRateInt(row.rate_ref_int),
     totalForeign: fromMinor(row.total_foreign, row.currency),
     totalRmb: rmbFromMinor(row.total_rmb),
+    itemCount,
+    // 审核意见计数与驳回原因：列表卡片直接展示，不用进详情
+    blockCount: stats.blockCount || 0,
+    warnCount: stats.warnCount || 0,
+    rejectReason: stats.rejectReason || null,
+    rejectNote: stats.rejectNote || null,
     tripIds: trips.map((t) => t.id),
     trips: trips.map((t) => ({ id: t.id, num: t.num, title: t.title })),
     items: items.map((i) => ({

@@ -34,9 +34,50 @@ function recomputeTotals(listId) {
     .run(row.foreign_total, row.rmb_total, now(), listId)
 }
 
+// 列表统计：一次查全量，再按清单分发，避免每条清单都单独查审核意见
+function buildListStats() {
+  const itemCounts = new Map(
+    db.prepare('SELECT list_id, COUNT(*) AS c FROM expense_items GROUP BY list_id')
+      .all().map((r) => [r.list_id, r.c])
+  )
+
+  // 只统计最新一轮的意见，历史轮次不计入卡片
+  const opinionCounts = new Map(
+    db.prepare(`
+      SELECT list_id,
+             SUM(CASE WHEN level = 'block' THEN 1 ELSE 0 END) AS b,
+             SUM(CASE WHEN level = 'warn' THEN 1 ELSE 0 END) AS w
+      FROM review_opinions o
+      WHERE round = (SELECT MAX(round) FROM review_opinions WHERE list_id = o.list_id)
+      GROUP BY list_id
+    `).all().map((r) => [r.list_id, { blockCount: r.b || 0, warnCount: r.w || 0 }])
+  )
+
+  // 最近一次驳回的原因
+  const rejects = new Map(
+    db.prepare(`
+      SELECT list_id, reject_code, reject_note FROM reviews r
+      WHERE decision = 'rejected'
+        AND round = (SELECT MAX(round) FROM reviews WHERE list_id = r.list_id AND decision = 'rejected')
+    `).all().map((r) => [r.list_id, { rejectReason: r.reject_code, rejectNote: r.reject_note }])
+  )
+
+  return (listId) => ({
+    itemCount: itemCounts.get(listId) || 0,
+    ...(opinionCounts.get(listId) || {}),
+    ...(rejects.get(listId) || {}),
+  })
+}
+
 router.get('/', (req, res) => {
+  // summary=1：列表页只要汇总与计数，不返回明细
+  const summary = req.query.summary === '1'
   const rows = db.prepare('SELECT * FROM expense_lists WHERE deleted_at IS NULL ORDER BY created_at DESC').all()
-  res.json({ success: true, data: rows.map(mapList) })
+  const statsOf = buildListStats()
+  res.json({
+    success: true,
+    data: rows.map((row) => mapList(row, { summary, stats: statsOf(row.id) })),
+  })
 })
 
 router.get('/:id', (req, res) => {

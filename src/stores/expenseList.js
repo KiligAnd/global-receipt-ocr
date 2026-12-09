@@ -11,7 +11,8 @@ export const useExpenseListStore = defineStore('expenseList', {
   actions: {
     async fetchLists(force = false) {
       if (this.loaded && !force) return
-      this.lists = await api.listLists()
+      // 列表页只用汇总，不拉明细，避免清单多了以后响应过重
+      this.lists = await api.listLists(true)
       this.loaded = true
     },
     async createList(payload) {

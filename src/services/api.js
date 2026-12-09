@@ -110,7 +110,7 @@ export const api = {
   retryBatch: (batchNo) => request(`/api/batches/${batchNo}/retry`, { method: 'POST', body: {} }),
 
   // ===== 本地BFF：清单 =====
-  listLists: () => request('/api/lists'),
+  listLists: (summary = false) => request(`/api/lists${summary ? '?summary=1' : ''}`),
   getList: (id) => request(`/api/lists/${id}`),
   createList: (data) => request('/api/lists', { method: 'POST', body: data }),
   printList: (id) => request(`/api/lists/${id}/print`, { method: 'POST', body: {} }),
