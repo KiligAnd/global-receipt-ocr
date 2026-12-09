@@ -16,6 +16,7 @@ const country = ref('PH')
 const type = ref('living')
 const SEGMENT_LIMIT = 5
 const images = ref([])          // 压缩后的dataURL数组（顺序=拼接顺序 top→bottom）
+const staged = ref(null)        // 已暂存的queued票据（识别失败重试不重复暂存；图片变更时重置）
 const recognizing = ref(false)
 const countryPickerShow = ref(false)
 const typePickerShow = ref(false)
@@ -33,35 +34,35 @@ function onPickImage(e) {
   if (files.length > remain) showToast(`超出上限已截取前${remain}张（最多${SEGMENT_LIMIT}张）`)
   Promise.all(files.slice(0, remain).map((f) => fileToCompressedDataUrl(f, 1280, 0.85))).then((urls) => {
     images.value.push(...urls)
+    staged.value = null // 图片已变更：下次识别将重新暂存（原queued票据留存票据库可重试）
     showToast(`已添加${urls.length}张（共${images.value.length}张分段）`)
   })
 }
 
 function removeImage(i) {
   images.value.splice(i, 1)
+  staged.value = null
 }
 
-// 开始识别：服务端按顺序落图 + 转发8080拼接识别（未启动时自动降级模拟）
+// 开始识别（识别管线：上传即入库）：暂存queued票据 → 服务端识别流转 → 进确认页
+// 识别失败票据保持queued，重试只走识别不重复暂存
 async function startRecognize() {
   if (!images.value.length || recognizing.value) return
   recognizing.value = true
   try {
-    const data = await api.recognize({
-      images: images.value,
-      country: country.value,
-      type: type.value,
-      currency: cur.value.currency,
-    })
-    receiptStore.setDraft({
-      imageUrl: data.imageUrl,       // 首段（列表/详情展示）
-      imageUrls: data.imageUrls,    // 全部分段（重识别复用）
-      country: country.value,
-      type: type.value,
-      ocr: data.ocr,
-    })
+    let receipt = staged.value
+    if (!receipt) {
+      const d = await api.stageReceipts({ images: images.value, country: country.value, type: type.value, each: false })
+      receipt = d.receipts[0]
+      staged.value = receipt
+      receiptStore.applyReceipt(receipt)
+    }
+    receipt = await api.recognizeReceipt(receipt.id)
+    receiptStore.applyReceipt(receipt)
+    receiptStore.startConfirm(receipt.id)
     router.push('/receipt/confirm')
   } catch (e) {
-    showToast(e.message || '识别失败，请重试')
+    showToast(e.message || '识别失败，可重试（票据已暂存）')
   } finally {
     recognizing.value = false
   }

@@ -1,41 +1,54 @@
 <script setup>
-import { computed, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { showToast } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import { typeInfo } from '@/config/expenseTypes'
 import { api } from '@/services/api'
 import { useReceiptStore } from '@/stores/receipt'
 
+const route = useRoute()
 const router = useRouter()
 const receiptStore = useReceiptStore()
 
-const draft = computed(() => receiptStore.draft)
-if (!draft.value) {
-  router.replace('/receipt/new')
-}
+// 确认目标票据：批量队列推进(store.confirmId)优先，支持 /receipt/confirm?id= 深链
+const id = computed(() => receiptStore.confirmId || String(route.query.id || ''))
+const receipt = ref(null)
 
-const ocr = computed(() => draft.value?.ocr || {})
-const cur = computed(() => COUNTRIES[draft.value?.country || 'JP'])
-const typeLabel = computed(() => typeInfo(draft.value?.type).label)
+const ocr = computed(() => receipt.value || {})
+const cur = computed(() => COUNTRIES[receipt.value?.country || 'JP'])
+const typeLabel = computed(() => typeInfo(receipt.value?.expenseType).label)
 
 // 分段图集（首段为展示主图；多段时可点开横滑查看，顺序=拼接顺序）
 const segUrls = computed(() => {
-  const d = draft.value
-  if (Array.isArray(d?.imageUrls) && d.imageUrls.length) return d.imageUrls
-  return d?.imageUrl ? [d.imageUrl] : []
+  const r = receipt.value
+  if (Array.isArray(r?.imageUrls) && r.imageUrls.length) return r.imageUrls
+  return r?.imageUrl ? [r.imageUrl] : []
 })
 const firstUrl = computed(() => segUrls.value[0] || null)
 const showSegViewer = ref(false)
 
 // 可编辑表单（核心字段；date为null时置空由用户补填；单价不入表单，由识别值透传）
-const form = reactive({
-  date: ocr.value.date || '',
-  desc: ocr.value.description || '',
-  total: ocr.value.total ?? '',
-})
+const form = reactive({ date: '', desc: '', total: '' })
 const reRecognizing = ref(false)
 const submitting = ref(false)
+
+onMounted(async () => {
+  if (!id.value) return router.replace('/receipt/new')
+  await receiptStore.fetchReceipts()
+  await loadReceipt(id.value)
+  if (!receipt.value) return router.replace('/receipt/new')
+  applyDraft()
+})
+
+async function loadReceipt(rid) {
+  const local = receiptStore.receipts.find((r) => r.id === rid)
+  try {
+    receipt.value = local || await api.getReceipt(rid)
+  } catch {
+    receipt.value = null
+  }
+}
 
 // ===== 置信度三档（v2 confidence_level：high/medium/low → 映射分值） =====
 const LEVEL_INFO = {
@@ -56,12 +69,7 @@ const confBadge = computed(() => {
 const warnings = computed(() => (Array.isArray(ocr.value.warnings) ? ocr.value.warnings : []))
 
 // ===== 明细人工编辑（展示态列表 + 底部抽屉编辑，modified=人工修改标记） =====
-const editableDetails = ref(
-  (Array.isArray(ocr.value.details) ? ocr.value.details : []).map((d) => ({
-    name: d.name || '', quantity: d.quantity ?? '', unit: d.unit || '',
-    unitPrice: d.unitPrice ?? '', amount: d.amount ?? '', modified: false,
-  })),
-)
+const editableDetails = ref([]) // 由applyDraft按当前票据识别结果填充
 
 const showEditSheet = ref(false)
 const editIndex = ref(-1)
@@ -134,26 +142,15 @@ function subText(d) {
   return ''
 }
 
-// 重新识别：复用已落盘分段图（imageUrls），服务端重读转发8080拼接识别
+// 重新识别：服务端读库内图集重识别（queued管线），完成后刷新表单与明细
 async function reRecognize() {
-  if (!segUrls.value.length || reRecognizing.value) return
+  if (!receipt.value || reRecognizing.value) return
   reRecognizing.value = true
   try {
-    const data = await api.recognize({
-      imageUrls: segUrls.value,
-      country: draft.value.country,
-      type: draft.value.type,
-      currency: cur.value.currency,
-    })
-    receiptStore.setDraft({ ...draft.value, ocr: data.ocr, imageUrl: data.imageUrl, imageUrls: data.imageUrls })
-    form.date = data.ocr.date || ''
-    form.desc = data.ocr.description || ''
-    form.total = data.ocr.total ?? ''
-    // 明细同步为最新识别结果（覆盖人工修改，清除已修改标记）
-    editableDetails.value = (Array.isArray(data.ocr.details) ? data.ocr.details : []).map((d) => ({
-      name: d.name || '', quantity: d.quantity ?? '', unit: d.unit || '',
-      unitPrice: d.unitPrice ?? '', amount: d.amount ?? '', modified: false,
-    }))
+    const updated = await api.recognizeReceipt(receipt.value.id)
+    receipt.value = updated
+    receiptStore.applyReceipt(updated)
+    applyDraft()
     showToast('重新识别完成')
   } catch (e) {
     showToast(e.message || '识别失败')
@@ -162,6 +159,18 @@ async function reRecognize() {
   }
 }
 
+// 票据切换/刷新（批量推进下一张或重新识别后）：表单与明细重置为该张识别结果
+function applyDraft() {
+  form.date = ocr.value.date || ''
+  form.desc = ocr.value.desc || '' // 服务端字段名为 desc（票据表 description），非 description
+  form.total = ocr.value.total ?? ''
+  editableDetails.value = (Array.isArray(ocr.value.details) ? ocr.value.details : []).map((d) => ({
+    name: d.name || '', quantity: d.quantity ?? '', unit: d.unit || '',
+    unitPrice: d.unitPrice ?? '', amount: d.amount ?? '', modified: false,
+  }))
+}
+
+// 确认核算：更新已有票据（pending→confirmed，PUT /:id/confirm）
 async function confirmReceipt() {
   const total = parseFloat(form.total)
   if (!form.desc.trim()) return showToast('请填写消费明细')
@@ -170,14 +179,11 @@ async function confirmReceipt() {
   if (submitting.value) return
   submitting.value = true
   try {
-    const receipt = await receiptStore.confirmDraft({
-      country: draft.value.country,
-      type: draft.value.type,
+    const confirmed = await api.confirmReceipt(receipt.value.id, {
       date: form.date,
       desc: form.desc.trim(),
       unitPrice: ocr.value.unitPrice ?? null, // 识别值透传（单行明细时为行单价，多行为null）
       total,
-      imageUrl: draft.value.imageUrl,
       // 识别扩展字段透传入库（v2核心要素；low档允许人工修正后入库）
       confidenceScore: score.value,
       merchantName: ocr.value.merchantName ?? null,
@@ -186,7 +192,17 @@ async function confirmReceipt() {
       reviewStatus: ocr.value.reviewStatus ?? null, // 服务端按 level 推导（PASS/WARNING/MANUAL_REVIEW）
       warnings: warnings.value,
     })
-    showToast(`核算成功！票据编号 ${receipt.num}`)
+    receiptStore.applyReceipt(confirmed)
+    // 批量录入：队列未空时直接推进下一张确认，不跳转列表
+    const next = receiptStore.advanceBatch()
+    if (next) {
+      await loadReceipt(next)
+      applyDraft()
+      showToast(`核算成功！${confirmed.num} 已入库，还剩${receiptStore.batchQueue.length + 1}张待确认`)
+      return
+    }
+    receiptStore.confirmId = null
+    showToast(`核算成功！票据编号 ${confirmed.num}`)
     setTimeout(() => router.replace('/receipts'), 900)
   } catch (e) {
     showToast(e.message || '入库失败')
@@ -216,7 +232,10 @@ async function confirmReceipt() {
         </div>
         <div>
           <div style="font-size:12px;color:var(--success);font-weight:600">✓ AI已识别以下内容</div>
-          <div style="font-size:12px;color:var(--text-secondary);margin-top:2px">{{ typeLabel }} · 请核对并修改后确认</div>
+          <div style="font-size:12px;color:var(--text-secondary);margin-top:2px">
+            {{ typeLabel }} · 请核对并修改后确认
+            <template v-if="receiptStore.batchQueue.length">· 批量录入还剩{{ receiptStore.batchQueue.length }}张</template>
+          </div>
         </div>
         <span class="badge" :class="confBadge.cls" style="margin-left:auto">{{ confBadge.text }}</span>
       </div>

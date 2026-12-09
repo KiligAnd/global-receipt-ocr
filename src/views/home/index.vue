@@ -40,9 +40,17 @@ const stats = computed(() => ({
         <div class="q-ico" style="background:var(--primary-light)">📷</div>
         <div class="q-lbl">拍照录入票据</div>
       </div>
+      <div class="quick-btn" @click="router.push('/receipt/batch')">
+        <div class="q-ico" style="background:var(--primary-light)">🗂️</div>
+        <div class="q-lbl">批量录入票据</div>
+      </div>
       <div class="quick-btn" @click="router.push('/list/new')">
         <div class="q-ico" style="background:var(--success-light)">📋</div>
         <div class="q-lbl">创建费用清单</div>
+      </div>
+      <div class="quick-btn" @click="router.push('/trips')">
+        <div class="q-ico" style="background:var(--warning-light)">🧳</div>
+        <div class="q-lbl">我的行程</div>
       </div>
     </div>
 

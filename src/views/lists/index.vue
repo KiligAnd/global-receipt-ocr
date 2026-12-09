@@ -50,5 +50,7 @@ const lists = computed(() => {
         <button class="btn btn-primary btn-sm mt-md" @click="router.push('/list/new')">去创建</button>
       </div>
     </div>
+
+    <button class="btn-float no-print" type="button" @click="router.push('/list/new')">+</button>
   </div>
 </template>

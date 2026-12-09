@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { showToast } from 'vant'
+import { showToast, showConfirmDialog } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import { fmtForeign, fmtRmb, fmtTs } from '@/utils/format'
 import { api } from '@/services/api'
@@ -12,19 +12,112 @@ const router = useRouter()
 
 const list = ref(null)
 const loadError = ref('')
+const review = ref(null) // 审核意见（待审核/已审核时展示）
+const exporting = ref(false)
 
 onMounted(async () => {
+  await load()
+})
+
+async function load() {
   try {
     list.value = await api.getList(route.params.id)
+    if (['pending_review', 'approved', 'rejected'].includes(list.value.status)) {
+      review.value = await api.reviewDetail(list.value.id).catch(() => null)
+    }
   } catch (e) {
     loadError.value = e.message || '清单不存在'
   }
-})
+}
 
 const foreignTotal = computed(() => list.value?.items.reduce((s, it) => s + it.totalPrice, 0) || 0)
 const rmbTotal = computed(() => list.value?.items.reduce((s, it) => s + it.rmb, 0) || 0)
+const blockCount = computed(() => review.value?.opinions?.filter((o) => o.level === 'block').length || 0)
+const warnCount = computed(() => review.value?.opinions?.filter((o) => o.level === 'warn').length || 0)
+const lastReject = computed(() => review.value?.reviews?.find((r) => r.decision === 'rejected') || null)
 
-const windowPrint = () => window.print()
+// 提交审核：提交后由财务审核，通过才锁票
+async function submitReview() {
+  try {
+    await showConfirmDialog({
+      title: '提交审核？',
+      message: '提交后清单进入待审核，财务审核通过后票据才会锁定为已使用。',
+      confirmButtonText: '提交审核',
+      cancelButtonText: '取消',
+    })
+  } catch { return }
+  try {
+    list.value = await api.submitList(list.value.id)
+    await load()
+    showToast('已提交审核')
+  } catch (e) {
+    // 有阻断项时把第一条原因告诉用户
+    showToast(e.message || '提交失败')
+  }
+}
+
+// 收回审核：回到草稿继续修改
+async function recallReview() {
+  try {
+    await showConfirmDialog({
+      title: '收回审核？',
+      message: '收回后清单回到草稿，可继续修改后再提交。',
+      confirmButtonText: '收回',
+      cancelButtonText: '取消',
+    })
+  } catch { return }
+  try {
+    list.value = await api.recallList(list.value.id)
+    showToast('已收回，清单回到草稿')
+  } catch (e) {
+    showToast(e.message || '收回失败')
+  }
+}
+
+// 打印：只记录打印时间，不再锁票
+async function confirmPrint() {
+  try {
+    list.value = await api.printList(list.value.id)
+    window.print()
+  } catch (e) {
+    showToast(e.message || '打印失败')
+  }
+}
+
+// 导出：服务端生成 Excel 文件并记录版本，浏览器直接下载
+function exportDetail() {
+  if (!list.value || exporting.value) return
+  exporting.value = true
+  const url = api.listExportUrl(list.value.id)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = ''
+  a.click()
+  setTimeout(() => {
+    exporting.value = false
+    showToast('已导出清单明细')
+  }, 1200)
+}
+
+// 删除：仅草稿/已驳回可删，删除后释放票据占用
+async function removeList() {
+  try {
+    await showConfirmDialog({
+      title: '删除清单？',
+      message: '删除后清单明细清除，票据解除占用（票据本身不受影响）。',
+      confirmButtonText: '删除',
+      confirmButtonColor: '#F53F3F',
+      cancelButtonText: '取消',
+    })
+  } catch { return }
+  try {
+    await api.deleteList(list.value.id)
+    showToast('清单已删除')
+    router.replace('/lists')
+  } catch (e) {
+    showToast(e.message || '删除失败')
+  }
+}
 </script>
 
 <template>
@@ -42,10 +135,35 @@ const windowPrint = () => window.print()
         </div>
         <div style="font-size:15px;font-weight:600;margin-bottom:6px">{{ list.title }}</div>
         <div style="font-size:12px;color:var(--text-secondary);line-height:1.9">
-          <div>👤 张明</div>
-          <div>🌍 出差国家：{{ COUNTRIES[list.country].flag }} {{ COUNTRIES[list.country].name }}（{{ COUNTRIES[list.country].currency }}）</div>
+          <div v-if="list.country && COUNTRIES[list.country]">
+            🌍 出差国家：{{ COUNTRIES[list.country].flag }} {{ COUNTRIES[list.country].name }}（{{ list.currency }}）
+          </div>
+          <div v-else>💱 币种：{{ list.currency }}</div>
+          <div v-if="list.trips && list.trips.length">🧳 来源行程：{{ list.trips.map(t => t.title).join('、') }}</div>
           <div>📅 创建日期：{{ fmtTs(list.createdAt) }}　打印日期：{{ fmtTs(list.printedAt) }}</div>
-          <div>🧾 票据张数：{{ list.items.length }}张</div>
+          <div>🧾 票据张数：{{ list.items.length }}张　汇率：{{ list.rate }}</div>
+        </div>
+      </div>
+
+      <!-- 审核信息：意见计数与驳回原因 -->
+      <div v-if="review && (blockCount || warnCount || lastReject)" class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span style="font-size:13px;font-weight:600">审核意见</span>
+          <span style="font-size:12px">
+            <span v-if="blockCount" class="badge badge-danger">阻断 {{ blockCount }}</span>
+            <span v-if="warnCount" class="badge badge-warning" style="margin-left:6px">关注 {{ warnCount }}</span>
+          </span>
+        </div>
+        <div v-if="lastReject" style="margin-top:8px;font-size:12px;color:var(--danger)">
+          驳回原因：{{ lastReject.rejectNote || lastReject.rejectCode }}
+        </div>
+        <div
+          v-for="op in review.opinions.slice(0, 6)"
+          :key="op.id"
+          style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border-light);font-size:12px"
+        >
+          <div :style="{ color: op.level === 'block' ? 'var(--danger)' : 'var(--warning)', fontWeight: 600 }">{{ op.title }}</div>
+          <div style="color:var(--text-secondary);margin-top:2px">{{ op.detail }}</div>
         </div>
       </div>
 
@@ -57,7 +175,7 @@ const windowPrint = () => window.print()
           <tbody>
             <tr v-for="(it, i) in list.items" :key="it.receiptId">
               <td>{{ i + 1 }}</td>
-              <td class="tnum">{{ it.date.slice(5) }}</td>
+              <td class="tnum">{{ (it.date || '').slice(5) }}</td>
               <td style="max-width:96px;overflow:hidden;text-overflow:ellipsis" :title="it.desc">{{ it.desc }}</td>
               <td class="tnum">{{ fmtForeign(it.totalPrice, list.country) }}</td>
               <td class="tnum" style="font-size:10px">{{ it.num }}</td>
@@ -77,11 +195,26 @@ const windowPrint = () => window.print()
       </div>
 
       <div class="upload-actions no-print">
-        <button class="btn btn-outline" @click="windowPrint()">🖨️ 打印清单</button>
-        <button class="btn btn-outline" @click="showToast('演示功能：链接已复制')">📤 分享</button>
+        <button v-if="list.status === 'draft'" class="btn btn-primary" @click="submitReview()">📤 提交审核</button>
+        <button v-if="list.status === 'pending_review'" class="btn btn-outline" @click="recallReview()">↩️ 收回修改</button>
+        <button v-if="['draft', 'rejected'].includes(list.status)" class="btn btn-outline" @click="removeList()">🗑️ 删除清单</button>
+        <button class="btn btn-outline" @click="confirmPrint()">🖨️ 打印清单</button>
+        <button class="btn btn-outline" :disabled="exporting" @click="exportDetail()">
+          {{ exporting ? '导出中…' : '⬇️ 导出明细' }}
+        </button>
       </div>
+
       <div v-if="list.status === 'draft'" class="card no-print text-center text-secondary" style="padding:10px">
-        💡 草稿状态：票据尚未锁定，打印后票据将标记为「已使用」
+        💡 草稿状态：票据已被本清单占用，但状态不变；删除清单即可释放
+      </div>
+      <div v-else-if="list.status === 'pending_review'" class="card no-print text-center text-secondary" style="padding:10px">
+        💡 待审核：财务审核通过后票据才会锁定为已使用
+      </div>
+      <div v-else-if="list.status === 'approved'" class="card no-print text-center text-secondary" style="padding:10px">
+        💡 审核通过：票据已锁定为已使用
+      </div>
+      <div v-else-if="list.status === 'rejected'" class="card no-print text-center text-secondary" style="padding:10px">
+        💡 已驳回：按驳回原因修改后可重新提交审核
       </div>
     </div>
 

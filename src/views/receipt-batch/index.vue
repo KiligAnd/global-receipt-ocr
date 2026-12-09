@@ -1,0 +1,295 @@
+<script setup>
+import { computed, onUnmounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { showToast } from 'vant'
+import { COUNTRIES } from '@/config/countries'
+import CountryPicker from '@/components/common/CountryPicker.vue'
+import { typeInfo, typeActions } from '@/config/expenseTypes'
+import { fileToCompressedWithHash } from '@/utils/image'
+import { api } from '@/services/api'
+import { useReceiptStore } from '@/stores/receipt'
+
+const router = useRouter()
+const receiptStore = useReceiptStore()
+
+const country = ref('PH')
+const type = ref('living')
+// 批量上限与方案一致：50 张/次
+const BATCH_LIMIT = 50
+// 每张图 = 一张独立票据，同时带上感知指纹供服务端查重
+const images = ref([]) // [{ dataUrl, phash }]
+const submitting = ref(false)
+const countryPickerShow = ref(false)
+const typePickerShow = ref(false)
+
+// 批次进度：由服务端统计，离开页面也会继续识别
+const batchNo = ref('')
+const progress = ref({ total: 0, done: 0, failed: 0, finished: false, items: [] })
+let timer = null
+
+const cur = computed(() => COUNTRIES[country.value])
+const curType = computed(() => typeInfo(type.value))
+const percent = computed(() =>
+  progress.value.total ? Math.round((progress.value.done / progress.value.total) * 100) : 0
+)
+
+// 多选/追加上传（可多次选择累计，超限截断提示）
+async function onPickImage(e) {
+  const files = Array.from(e.target.files || [])
+  e.target.value = '' // 允许重复选择同一文件
+  if (!files.length) return
+
+  const remain = BATCH_LIMIT - images.value.length
+  if (remain <= 0) return showToast(`批量上限：最多${BATCH_LIMIT}张`)
+  if (files.length > remain) showToast(`超出上限已截取前${remain}张（最多${BATCH_LIMIT}张）`)
+
+  const picked = files.slice(0, remain)
+  const results = await Promise.all(picked.map((f) => fileToCompressedWithHash(f, 1280, 0.85)))
+  images.value.push(...results)
+  showToast(`已添加${results.length}张（共${images.value.length}张）`)
+}
+
+function removeImage(i) {
+  images.value.splice(i, 1)
+}
+
+// 提交批次：服务端立刻返回批次号，识别在后台队列里跑
+// 所以这里不需要遮罩等待，用户可以离开页面
+async function startBatch() {
+  if (!images.value.length || submitting.value) return
+  submitting.value = true
+  try {
+    const d = await api.createBatch({
+      images: images.value.map((i) => i.dataUrl),
+      phashes: images.value.map((i) => i.phash),
+      country: country.value,
+      type: type.value,
+    })
+    batchNo.value = d.batchNo
+    progress.value = { total: d.acceptedCount, done: 0, failed: 0, finished: false, items: [] }
+    for (const r of d.receipts) receiptStore.applyReceipt(r)
+    showToast(`已提交 ${d.acceptedCount} 张，识别在后台进行`)
+    startPolling(d.batchNo)
+  } catch (e) {
+    showToast(e.message || '提交失败')
+  } finally {
+    submitting.value = false
+  }
+}
+
+function startPolling(no) {
+  stopPolling()
+  timer = setInterval(async () => {
+    try {
+      const p = await api.getBatch(no)
+      progress.value = p
+      if (p.finished) {
+        stopPolling()
+        await receiptStore.fetchReceipts(true)
+        showToast(p.failed ? `识别完成：成功${p.total - p.failed}张，失败${p.failed}张` : '识别完成，请逐张确认')
+      }
+    } catch {
+      stopPolling()
+    }
+  }, 3000)
+}
+
+function stopPolling() {
+  if (timer) clearInterval(timer)
+  timer = null
+}
+
+onUnmounted(stopPolling)
+
+// 重试批次内失败项
+async function retryFailed() {
+  try {
+    const r = await api.retryBatch(batchNo.value)
+    showToast(`已重新提交 ${r.retried} 张`)
+    startPolling(batchNo.value)
+  } catch (e) {
+    showToast(e.message || '重试失败')
+  }
+}
+
+function resetBatch() {
+  stopPolling()
+  batchNo.value = ''
+  progress.value = { total: 0, done: 0, failed: 0, finished: false, items: [] }
+  images.value = []
+}
+</script>
+
+<template>
+  <div>
+    <div class="page-header no-print">
+      <button class="btn btn-sm btn-outline back-btn" type="button" @click="router.back()">← 返回</button>
+      <h1>批量录入票据</h1>
+    </div>
+
+    <div class="page-body">
+      <!-- 提交后：显示进度，可随时离开 -->
+      <template v-if="batchNo">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <div style="font-weight:700" class="tnum">{{ batchNo }}</div>
+            <span class="badge" :class="progress.finished ? 'badge-success' : 'badge-warning'">
+              {{ progress.finished ? '已完成' : '识别中' }}
+            </span>
+          </div>
+
+          <div class="progress-track">
+            <div class="progress-fill" :style="{ width: percent + '%' }"></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-secondary);margin-top:6px">
+            <span>已完成 {{ progress.done }} / {{ progress.total }}</span>
+            <span v-if="progress.failed" style="color:var(--danger)">失败 {{ progress.failed }}</span>
+          </div>
+
+          <div v-if="progress.items?.length" style="margin-top:12px;max-height:40vh;overflow-y:auto">
+            <div
+              v-for="it in progress.items"
+              :key="it.id"
+              style="display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:7px 0;border-bottom:1px solid var(--border-light)"
+            >
+              <span class="tnum">{{ it.num }}</span>
+              <span :style="{ color: it.status === 'failed' ? 'var(--danger)' : 'var(--text-secondary)' }">
+                {{ it.status === 'failed' ? (it.failReason || '识别失败') : it.status === 'pending' ? '待确认' : it.status === 'queued' ? '排队中' : '识别中' }}
+              </span>
+            </div>
+          </div>
+
+          <div class="upload-actions" style="margin-top:14px">
+            <button v-if="progress.failed" class="btn btn-outline" @click="retryFailed">重试失败项</button>
+            <button class="btn btn-primary" @click="router.push('/receipts')">去票据库确认</button>
+          </div>
+          <button class="btn btn-outline" style="width:100%;margin-top:10px" type="button" @click="resetBatch">
+            再传一批
+          </button>
+        </div>
+
+        <div class="card text-center text-secondary" style="padding:10px;font-size:12px">
+          💡 识别在服务端进行，可以直接离开本页，稍后到票据库确认
+        </div>
+      </template>
+
+      <!-- 提交前：选择国家/类型并挑图 -->
+      <template v-else>
+        <div class="card">
+          <div class="form-group">
+            <label class="form-label">出差国家（全部票据共用）</label>
+            <input
+              class="form-input picker-input"
+              readonly
+              :value="`${cur.flag} ${cur.name}`"
+              @click="countryPickerShow = true"
+            >
+          </div>
+          <div class="form-group">
+            <label class="form-label">币种（自动填充）</label>
+            <input class="form-input plain" :value="`${cur.currency} ${cur.name}`" readonly>
+          </div>
+          <div class="form-group" style="margin-bottom:0">
+            <label class="form-label">费用类型（全部票据共用）</label>
+            <input
+              class="form-input picker-input"
+              readonly
+              :value="`${curType.icon} ${curType.label}`"
+              @click="typePickerShow = true"
+            >
+          </div>
+        </div>
+
+        <div class="card">
+          <label class="form-label">票据图片（每张=一张独立票据）</label>
+          <div v-if="!images.length" class="upload-zone" @click="$refs.fileInput.click()">
+            <span class="upload-icon">📷</span>
+            <div class="upload-text">批量拍照或上传多张票据</div>
+            <div class="upload-hint">支持 JPG / PNG，一次最多{{ BATCH_LIMIT }}张</div>
+            <div class="upload-hint">提交后可离开页面，回票据库看识别结果</div>
+            <div class="upload-hint">单张长票分段拍摄请用「拍照录入票据」</div>
+          </div>
+          <!-- 票据缩略图（横滑，可删除/追加） -->
+          <div v-else class="seg-list">
+            <div v-for="(img, i) in images" :key="i" class="seg-item">
+              <img :src="img.dataUrl" :alt="`票据${i + 1}`">
+              <span class="seg-idx">{{ i + 1 }}</span>
+              <button class="seg-del" type="button" @click="removeImage(i)">✕</button>
+            </div>
+            <button v-if="images.length < BATCH_LIMIT" class="seg-add" type="button" @click="$refs.fileInput.click()">＋</button>
+          </div>
+          <input ref="fileInput" type="file" accept="image/*" multiple capture="environment" class="hidden" @change="onPickImage">
+        </div>
+
+        <button class="btn btn-primary btn-lg" :disabled="!images.length || submitting" @click="startBatch">
+          {{ submitting ? '提交中…' : `提交批量识别（${images.length}张）` }}
+        </button>
+      </template>
+    </div>
+
+    <CountryPicker v-model:show="countryPickerShow" v-model="country" />
+
+    <van-action-sheet
+      v-model:show="typePickerShow"
+      description="选择费用类型"
+      :actions="typeActions"
+      cancel-text="取消"
+      @select="(a) => { type = a.key; typePickerShow = false }"
+    />
+  </div>
+</template>
+
+<style scoped>
+/* 缩略图列表（横滑，可删除/追加）——与单票录入同款交互 */
+.seg-list {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 6px 2px 8px;
+}
+.seg-item { position: relative; flex: 0 0 84px; }
+.seg-item img {
+  width: 84px; height: 84px; object-fit: cover; display: block;
+  border-radius: var(--radius-sm); border: 1px solid var(--border-light);
+}
+.seg-idx {
+  position: absolute; left: 4px; bottom: 4px;
+  width: 17px; height: 17px; border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55); color: #fff; font-size: 10px;
+  display: flex; align-items: center; justify-content: center;
+}
+.seg-del {
+  position: absolute; top: -7px; right: -7px;
+  width: 19px; height: 19px; border-radius: 50%; border: none;
+  background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 11px; line-height: 1;
+  cursor: pointer; display: flex; align-items: center; justify-content: center;
+}
+.seg-add {
+  flex: 0 0 84px; height: 84px;
+  border: 1.5px dashed var(--border-light); border-radius: var(--radius-sm);
+  background: none; color: var(--text-tertiary); font-size: 24px; cursor: pointer;
+}
+
+/* 批次进度条 */
+.progress-track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border-light);
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  background: var(--primary);
+  transition: width 0.3s ease;
+}
+
+/* 选择型输入框（下拉箭头视觉） */
+.picker-input {
+  padding-right: 34px;
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%239ca3af' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  cursor: pointer;
+}
+</style>
