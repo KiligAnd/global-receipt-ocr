@@ -39,6 +39,9 @@ export function mapReceipt(row, options = {}) {
     retryCount: row.retry_count,
     usedIn: row.list_num || null,
     listId: row.list_id || null,
+    // 已入清单时带出该清单的汇率与人民币金额，供列表直接展示（未入清单为 null）
+    listRate: fromRateInt(row.item_rate_int),
+    listRmb: rmbFromMinor(row.item_rmb),
     imageUrl: urls[0] || null,
     imageUrls: urls,
     confidence: row.confidence_score,

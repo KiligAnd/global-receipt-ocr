@@ -1,131 +1,425 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { showToast, showConfirmDialog, showImagePreview } from 'vant'
 import { COUNTRIES } from '@/config/countries'
-import { typeInfo } from '@/config/expenseTypes'
-import { fmtForeign } from '@/utils/format'
+import { EXPENSE_TYPES, typeInfo, typeActions } from '@/config/expenseTypes'
 import { useReceiptStore } from '@/stores/receipt'
 import { useTripStore } from '@/stores/trip'
 import { api } from '@/services/api'
+import CountryPicker from '@/components/common/CountryPicker.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 
 const router = useRouter()
 const receiptStore = useReceiptStore()
 const tripStore = useTripStore()
 
-onMounted(() => {
+// ===== 顶部两行查询区 =====
+// 第一行：状态、行程；第二行：日期、模糊查询、筛选
+const status = ref('all')
+const tripFilter = ref('all')
+const keyword = ref('')
+const dateFrom = ref('')
+const dateTo = ref('')
+
+// 筛选弹层：国家 + 费用类型
+const country = ref('')
+const types = ref([])
+
+const showDatePop = ref(false)
+const showFilterPop = ref(false)
+const countryPickerShow = ref(false)
+const dateDraft = reactive({ from: '', to: '' })
+
+// 汇率台账：用于未入清单票据的人民币参考金额
+const rateMap = ref({})
+
+onMounted(async () => {
   receiptStore.fetchReceipts(true)
   tripStore.fetchTrips()
+  try {
+    const list = await api.rates()
+    const map = {}
+    for (const item of list) map[item.currency] = item.rate
+    rateMap.value = map
+  } catch {
+    // 汇率取不到不影响列表，只是不显示参考人民币
+  }
 })
 
-const keyword = ref('')
-const status = ref('all')
-const STATUS_TABS = [
-  { key: 'all', label: '全部' },
-  { key: 'queued', label: '待识别' },
-  { key: 'recognizing', label: '识别中' },
-  { key: 'pending', label: '待确认' },
-  { key: 'failed', label: '识别失败' },
-  { key: 'confirmed', label: '已确认' },
-  { key: 'used', label: '已使用' },
+// ===== 下拉选项 =====
+const STATUS_OPTIONS = [
+  { text: '全部状态', value: 'all' },
+  { text: '待识别', value: 'queued' },
+  { text: '识别中', value: 'recognizing' },
+  { text: '待确认', value: 'pending' },
+  { text: '识别失败', value: 'failed' },
+  { text: '已确认', value: 'confirmed' },
+  { text: '已使用', value: 'used' },
 ]
 
-// 行程筛选（all/none/行程id）：多行程下快速查看各行程票据
-const tripFilter = ref('all')
-const tripChips = computed(() => [
-  { key: 'all', label: '全部行程' },
-  { key: 'none', label: '未归集' },
-  ...tripStore.trips.map((t) => ({ key: t.id, label: t.title })),
+const tripOptions = computed(() => [
+  { text: '不限行程', value: 'all' },
+  { text: '未归集', value: 'none' },
+  ...tripStore.trips.map((t) => ({ text: t.title, value: t.id })),
 ])
 
+const tripNameOf = (id) => tripStore.trips.find((t) => t.id === id)?.title || ''
+
+// ===== 过滤（当前在本地过滤，数据量上来后可切到服务端查询参数）=====
+const keywordLower = computed(() => keyword.value.trim().toLowerCase())
+
 const filtered = computed(() => {
-  const kw = keyword.value.trim().toLowerCase()
   return receiptStore.receipts.filter((r) => {
     if (status.value !== 'all' && r.status !== status.value) return false
+
     if (tripFilter.value === 'none' && r.tripId) return false
     if (tripFilter.value !== 'all' && tripFilter.value !== 'none' && r.tripId !== tripFilter.value) return false
-    if (kw && !(r.desc.toLowerCase().includes(kw) || (r.num || '').toLowerCase().includes(kw))) return false
+
+    if (country.value && r.country !== country.value) return false
+    if (dateFrom.value && (!r.date || r.date < dateFrom.value)) return false
+    if (dateTo.value && (!r.date || r.date > dateTo.value)) return false
+    if (types.value.length && !types.value.includes(r.expenseType)) return false
+
+    if (keywordLower.value) {
+      const text = `${r.merchantName || ''} ${r.desc || ''} ${r.num || ''} ${r.invoiceNo || ''}`.toLowerCase()
+      if (!text.includes(keywordLower.value)) return false
+    }
     return true
   })
 })
 
-const active = ref(null)
+// ===== 筛选条件摘要 =====
+const filterCount = computed(() => (country.value ? 1 : 0) + (types.value.length ? 1 : 0))
+const hasAnyFilter = computed(() => !!country.value || !!types.value.length || !!dateFrom.value || !!dateTo.value)
+const dateLabel = computed(() => {
+  if (!dateFrom.value && !dateTo.value) return '日期'
+  const short = (d) => (d ? d.slice(5) : '…')
+  return `${short(dateFrom.value)}~${short(dateTo.value)}`
+})
 
-// ===== 批量选择/删除：进入多选后每行左侧勾选，底部批量删除 =====
-const selectionMode = ref(false)
-const selectedIds = ref([])
-const selectable = computed(() => filtered.value.filter((r) => r.status !== 'used'))
-const allSelected = computed(() => selectable.value.length > 0 && selectable.value.every((r) => selectedIds.value.includes(r.id)))
+const countryName = computed(() => (country.value ? COUNTRIES[country.value]?.name || country.value : ''))
+const typeNames = computed(() => types.value.map((t) => typeInfo(t).label))
 
-// 行点击：多选模式下切换勾选，否则打开详情
-function onItemClick(r) {
-  if (selectionMode.value) {
-    if (r.status !== 'used') toggleSelect(r)
+function toggleType(key) {
+  const i = types.value.indexOf(key)
+  if (i >= 0) types.value.splice(i, 1)
+  else types.value.push(key)
+}
+
+function resetFilters() {
+  country.value = ''
+  types.value = []
+  dateFrom.value = ''
+  dateTo.value = ''
+}
+
+function openDatePop() {
+  dateDraft.from = dateFrom.value
+  dateDraft.to = dateTo.value
+  showDatePop.value = true
+}
+
+function applyDate() {
+  if (dateDraft.from && dateDraft.to && dateDraft.from > dateDraft.to) {
+    return showToast('开始日期不能晚于结束日期')
+  }
+  dateFrom.value = dateDraft.from
+  dateTo.value = dateDraft.to
+  showDatePop.value = false
+}
+
+// 快捷区间：近7天 / 近30天 / 本月
+function pickQuickRange(days) {
+  const today = new Date()
+  const fmt = (d) => d.toISOString().slice(0, 10)
+  if (days === 0) {
+    const first = new Date(today.getFullYear(), today.getMonth(), 1)
+    dateDraft.from = fmt(first)
+    dateDraft.to = fmt(today)
     return
   }
+  const start = new Date(today.getTime() - (days - 1) * 86400000)
+  dateDraft.from = fmt(start)
+  dateDraft.to = fmt(today)
+}
+
+// ===== 卡片展示 =====
+const currencyOf = (r) => r.currency || COUNTRIES[r.country]?.currency || ''
+
+// 金额按币种小数位展示（JPY/IDR 等零小数位币种不显示 .00）
+function amountText(r) {
+  if (r.total == null) return '—'
+  const zeroDecimal = ['JPY', 'IDR', 'VND', 'KRW'].includes(currencyOf(r))
+  return Number(r.total).toLocaleString(undefined, {
+    minimumFractionDigits: zeroDecimal ? 0 : 2,
+    maximumFractionDigits: zeroDecimal ? 0 : 2,
+  })
+}
+
+const rmbText = (value) => `¥${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+
+// 汇率单价：小额币种（IDR 等）需要更多小数位，否则会显示成 ¥0.00
+function rateValueText(rate) {
+  const n = Number(rate)
+  const digits = n >= 1 ? 4 : 6
+  const text = n.toFixed(digits).replace(/0+$/, '').replace(/\.$/, '')
+  return `¥${text}`
+}
+
+// 汇率与人民币：已入清单优先用清单汇率与金额；未入清单用参考汇率并标注“参考”
+function rateText(r) {
+  if (r.listRmb != null) {
+    return { text: `${rmbText(r.listRmb)}`, ref: false }
+  }
+  const rate = rateMap.value[currencyOf(r)]
+  if (!rate || r.total == null) return null
+  const rmb = Math.round(Number(r.total) * Number(rate) * 100) / 100
+  return { text: `1 ${currencyOf(r)}≈${rateValueText(rate)} · 参考${rmbText(rmb)}`, ref: true }
+}
+
+const merchantOf = (r) => r.merchantName || '未识别商户'
+
+// ===== 详情弹层 =====
+const active = ref(null)
+
+function openDetail(r) {
   active.value = r
 }
-function toggleSelect(r) {
-  const i = selectedIds.value.indexOf(r.id)
-  i >= 0 ? selectedIds.value.splice(i, 1) : selectedIds.value.push(r.id)
+
+function previewActiveImage() {
+  const r = active.value
+  if (!r) return
+  const images = (Array.isArray(r.imageUrls) && r.imageUrls.length) ? r.imageUrls : (r.imageUrl ? [r.imageUrl] : [])
+  if (!images.length) return
+  showImagePreview({ images, startPosition: 0 })
 }
-function toggleAll() {
-  if (allSelected.value) {
-    selectedIds.value = selectedIds.value.filter((id) => !selectable.value.some((r) => r.id === id))
-  } else {
-    const cur = new Set(selectedIds.value)
-    selectable.value.forEach((r) => cur.add(r.id))
-    selectedIds.value = [...cur]
+
+const REVIEW_BADGES = {
+  PASS: { cls: 'badge-success', text: '自动通过' },
+  WARNING: { cls: 'badge-warning', text: '识别警告' },
+  MANUAL_REVIEW: { cls: 'badge-danger', text: '转人工' },
+}
+const activeDetails = computed(() => (Array.isArray(active.value?.details) ? active.value.details : []))
+const dash = (v) => (v == null || v === '' ? '—' : v)
+
+// ===== 长按进入多选 =====
+const selectionMode = ref(false)
+const selectedIds = ref([])
+const longPressAt = ref(0)
+let pressTimer = null
+
+function cancelPress() {
+  if (pressTimer) {
+    clearTimeout(pressTimer)
+    pressTimer = null
   }
 }
-function exitSelectionMode() {
+
+function onTouchStart(r) {
+  if (selectionMode.value) return
+  pressTimer = setTimeout(() => {
+    longPressAt.value = Date.now()
+    enterSelection(r)
+  }, 450)
+}
+
+function enterSelection(r) {
+  selectionMode.value = true
+  if (r && !selectedIds.value.includes(r.id)) selectedIds.value.push(r.id)
+}
+
+function exitSelection() {
   selectionMode.value = false
   selectedIds.value = []
 }
 
-const batchDeleting = ref(false)
-async function batchDelete() {
-  if (!selectedIds.value.length || batchDeleting.value) return
+function toggleSelect(r) {
+  const i = selectedIds.value.indexOf(r.id)
+  if (i >= 0) selectedIds.value.splice(i, 1)
+  else selectedIds.value.push(r.id)
+}
+
+// 全选只覆盖可操作的票据，已使用的不参与，避免一按就全部按钮置灰
+function selectAll() {
+  selectedIds.value = filtered.value.filter((r) => r.status !== 'used').map((r) => r.id)
+}
+
+// 长按后浏览器还会补一次 click，这里按时间戳忽略，避免刚选中又被切掉
+function onCardClick(r) {
+  if (Date.now() - longPressAt.value < 700) return
+  if (selectionMode.value) {
+    toggleSelect(r)
+    return
+  }
+  openDetail(r)
+}
+
+const selectedReceipts = computed(() =>
+  receiptStore.receipts.filter((r) => selectedIds.value.includes(r.id))
+)
+const allPending = computed(() =>
+  selectedReceipts.value.length > 0 && selectedReceipts.value.every((r) => r.status === 'pending')
+)
+const allAssignable = computed(() =>
+  selectedReceipts.value.length > 0 &&
+  selectedReceipts.value.every((r) => r.status === 'confirmed' && !r.listId)
+)
+const allEditable = computed(() =>
+  selectedReceipts.value.length > 0 &&
+  selectedReceipts.value.every((r) => r.status !== 'used' && !r.listId)
+)
+
+// ===== 批量操作 =====
+const batchBusy = ref(false)
+
+async function batchConfirm() {
+  if (!allPending.value || batchBusy.value) return
+  batchBusy.value = true
+  try {
+    const res = await api.batchConfirmReceipts(selectedIds.value)
+    await receiptStore.fetchReceipts(true)
+    if (res.failed.length) {
+      showToast(`已确认 ${res.ok.length} 张，${res.failed.length} 张需逐张处理：${res.failed[0].reason}`)
+    } else {
+      showToast(`已确认 ${res.ok.length} 张`)
+    }
+    exitSelection()
+  } catch (e) {
+    showToast(e.message || '批量确认失败')
+  } finally {
+    batchBusy.value = false
+  }
+}
+
+// 归入行程：只列进行中的行程，已推送/已归档不允许再加票
+const showTripPicker = ref(false)
+const assignableTrips = computed(() => tripStore.trips.filter((t) => t.status === 'active'))
+
+async function batchAssign(tripId) {
+  showTripPicker.value = false
+  if (!tripId || batchBusy.value) return
+  batchBusy.value = true
+  try {
+    const res = await api.addTripReceipts(tripId, selectedIds.value)
+    await Promise.all([receiptStore.fetchReceipts(true), tripStore.fetchTrips(true)])
+    showToast(`已归集 ${res.added} 张${res.movedFrom?.length ? `，${res.movedFrom.length} 张从其它行程移入` : ''}`)
+    exitSelection()
+  } catch (e) {
+    showToast(e.message || '归集失败')
+  } finally {
+    batchBusy.value = false
+  }
+}
+
+const showTypePicker = ref(false)
+
+async function batchChangeType(key) {
+  showTypePicker.value = false
+  if (!key || batchBusy.value) return
+  batchBusy.value = true
+  try {
+    const res = await api.batchExpenseType(selectedIds.value, key)
+    await receiptStore.fetchReceipts(true)
+    showToast(res.skipped?.length
+      ? `已调整 ${res.updated} 张，${res.skipped.length} 张因已入清单被跳过`
+      : `已调整 ${res.updated} 张`)
+    exitSelection()
+  } catch (e) {
+    showToast(e.message || '调整失败')
+  } finally {
+    batchBusy.value = false
+  }
+}
+
+function batchDelete() {
+  if (!allEditable.value || batchBusy.value) return
   showConfirmDialog({
     title: '批量删除票据？',
-    message: `将删除 ${selectedIds.value.length} 张票据，已使用或已入清单的会自动跳过。`,
+    message: `将删除 ${selectedIds.value.length} 张票据，已使用或已入清单的会被跳过。`,
     confirmButtonText: '删除',
     confirmButtonColor: '#F53F3F',
     cancelButtonText: '取消',
   }).then(async () => {
-    batchDeleting.value = true
+    batchBusy.value = true
     try {
-      const r = await api.deleteReceipts(selectedIds.value)
+      const res = await api.deleteReceipts(selectedIds.value)
       await receiptStore.fetchReceipts(true)
-      exitSelectionMode()
-      showToast(r.skipped ? `已删除${r.deleted}张，跳过${r.skipped}张` : `已删除${r.deleted}张`)
+      exitSelection()
+      showToast(res.skipped ? `已删除 ${res.deleted} 张，跳过 ${res.skipped} 张` : `已删除 ${res.deleted} 张`)
     } catch (e) {
       showToast(e.message || '删除失败')
     } finally {
-      batchDeleting.value = false
+      batchBusy.value = false
     }
   }).catch(() => {})
 }
 
-// 中断恢复：待识别/识别中票据可从票据库重新触发识别（失败自动回退queued）
-const recognizingOne = ref(false)
-async function recognizeActive() {
-  if (!active.value || recognizingOne.value) return
-  recognizingOne.value = true
+// 失败票据重试识别
+const retryingId = ref('')
+
+async function retryOne(r) {
+  if (retryingId.value) return
+  retryingId.value = r.id
   try {
-    const updated = await api.recognizeReceipt(active.value.id)
+    const updated = await api.retryReceipt(r.id)
     receiptStore.applyReceipt(updated)
-    active.value = updated
-    showToast('识别完成，请核对后确认核算')
+    if (active.value?.id === r.id) active.value = updated
+    showToast('已重新提交识别')
   } catch (e) {
-    showToast(e.message || '识别失败')
+    showToast(e.message || '重试失败')
   } finally {
-    recognizingOne.value = false
+    retryingId.value = ''
   }
 }
 
-// 删除票据：未使用且未入清单的票据可删（used/已入清单由后端拦截），二次确认后调用
+// ===== 单张：归入行程 / 删除 =====
+const tripSheetShow = ref(false)
+const assigning = ref(false)
+const tripActions = computed(() => {
+  const acts = []
+  const r = active.value
+  if (r?.tripId) acts.push({ name: '移出当前行程', tripId: 'REMOVE', color: '#e8463a' })
+  for (const t of assignableTrips.value) {
+    if (t.id === r?.tripId) continue
+    acts.push({ name: t.title, subname: `${t.num} · ${t.count}张`, tripId: t.id })
+  }
+  acts.push({ name: '➕ 新建行程', tripId: 'NEW' })
+  return acts
+})
+
+function openTripSheet() {
+  const s = active.value?.status
+  if (s !== 'confirmed' && s !== 'used') return showToast('票据确认核算后才可归集行程')
+  tripSheetShow.value = true
+}
+
+async function onTripSelect(action) {
+  tripSheetShow.value = false
+  if (!action?.tripId || assigning.value) return
+  if (action.tripId === 'NEW') {
+    router.push(`/trip/new?receiptId=${active.value.id}`)
+    return
+  }
+  assigning.value = true
+  try {
+    if (action.tripId === 'REMOVE') {
+      await api.removeTripReceipt(active.value.tripId, active.value.id)
+      active.value.tripId = null
+      showToast('已移出行程')
+    } else {
+      const res = await api.addTripReceipts(action.tripId, [active.value.id])
+      active.value.tripId = action.tripId
+      showToast(res.movedFrom?.length ? `已归集（从${res.movedFrom.length}个行程移入）` : '已归集')
+    }
+    tripStore.fetchTrips(true)
+  } catch (e) {
+    showToast(e.message || '操作失败')
+  } finally {
+    assigning.value = false
+  }
+}
+
 const deleting = ref(false)
 async function deleteActive() {
   if (!active.value || deleting.value) return
@@ -149,172 +443,129 @@ async function deleteActive() {
     }
   }).catch(() => {})
 }
-
-// 点击图片放大预览（多段图集可左右滑看）
-function previewActiveImage() {
-  const r = active.value
-  if (!r) return
-  const images = (Array.isArray(r.imageUrls) && r.imageUrls.length) ? r.imageUrls : (r.imageUrl ? [r.imageUrl] : [])
-  if (!images.length) return
-  showImagePreview({ images, startPosition: 0 })
-}
-
-// null统一"—"；审核状态徽章（对接8080识别结果）
-const dash = (v) => (v == null || v === '' ? '—' : v)
-const REVIEW_BADGES = {
-  PASS: { cls: 'badge-success', text: '自动通过' },
-  WARNING: { cls: 'badge-warning', text: '识别警告' },
-  MANUAL_REVIEW: { cls: 'badge-danger', text: '转人工' },
-}
-const activeDetails = computed(() => (Array.isArray(active.value?.details) ? active.value.details : []))
-
-// ===== 归入行程（active与store同引用，本地改tripId即同步列表） =====
-const tripSheetShow = ref(false)
-const assigning = ref(false)
-const tripNameOf = (id) => tripStore.trips.find((t) => t.id === id)?.title || '已删除行程'
-const tripActions = computed(() => {
-  const acts = []
-  if (active.value?.tripId) {
-    acts.push({ name: '移出当前行程', tripId: 'REMOVE', color: '#e8463a' })
-  }
-  for (const t of tripStore.trips) {
-    if (t.id === active.value?.tripId) continue
-    acts.push({ name: t.title, subname: `${t.num} · ${t.count}张`, tripId: t.id })
-  }
-  acts.push({ name: '➕ 新建行程', tripId: 'NEW' })
-  return acts
-})
-function openTripSheet() {
-  if (active.value?.status !== 'confirmed' && active.value?.status !== 'used') {
-    return showToast('票据确认核算后才可归集行程')
-  }
-  tripSheetShow.value = true
-}
-async function onTripSelect(action) {
-  tripSheetShow.value = false
-  if (!action?.tripId) return
-  if (action.tripId === 'NEW') {
-    router.push(`/trip/new?receiptId=${active.value.id}`)
-    return
-  }
-  if (action.tripId === 'REMOVE') {
-    if (assigning.value) return
-    assigning.value = true
-    try {
-      await api.removeTripReceipt(active.value.tripId, active.value.id)
-      active.value.tripId = null
-      showToast('已移出行程')
-    } catch (e) {
-      showToast(e.message || '移出失败')
-    } finally {
-      assigning.value = false
-    }
-    return
-  }
-  if (assigning.value) return
-  assigning.value = true
-  try {
-    const d = await api.addTripReceipts(action.tripId, [active.value.id])
-    active.value.tripId = action.tripId
-    showToast(d.movedFrom?.length ? `已归集（从${d.movedFrom.length}个行程移入）` : '已归集')
-  } catch (e) {
-    showToast(e.message || '归集失败')
-  } finally {
-    assigning.value = false
-  }
-}
 </script>
 
 <template>
-  <div class="page-body with-tab">
-    <input v-model="keyword" class="form-input" placeholder="🔍 搜索票据明细 / 编号...">
+  <div class="page-body with-tab" :class="{ 'has-batch-bar': selectionMode }">
+    <!-- 第一行：状态 + 行程 -->
+    <van-dropdown-menu class="query-row" active-color="var(--primary)">
+      <van-dropdown-item v-model="status" :options="STATUS_OPTIONS" />
+      <van-dropdown-item v-model="tripFilter" :options="tripOptions" />
+    </van-dropdown-menu>
 
-    <div style="display:flex;justify-content:space-between;align-items:center;padding:0 2px">
-      <span style="font-size:12px;color:var(--text-secondary)">共 {{ filtered.length }} 张</span>
-      <button v-if="!selectionMode" class="btn btn-outline btn-sm" type="button" @click="selectionMode = true">☑️ 批量删除</button>
-      <button v-else class="btn btn-outline btn-sm" type="button" @click="exitSelectionMode">取消</button>
+    <!-- 第二行：日期 + 模糊查询 + 筛选 -->
+    <div class="query-row2">
+      <button class="date-btn" :class="{ active: !!dateFrom || !!dateTo }" type="button" @click="openDatePop">
+        <span class="date-ico">📅</span>{{ dateLabel }}
+      </button>
+      <input v-model="keyword" class="search-input" placeholder="搜索商户 / 编号 / 票号">
+      <button class="filter-btn" :class="{ active: filterCount > 0 }" type="button" @click="showFilterPop = true">
+        筛选<span v-if="filterCount" class="filter-dot">{{ filterCount }}</span>
+      </button>
     </div>
 
-    <div class="filter-tags">
-      <button
-        v-for="t in STATUS_TABS"
-        :key="t.key"
-        class="filter-tag"
-        :class="{ active: status === t.key }"
-        type="button"
-        @click="status = t.key"
-      >{{ t.label }}</button>
+    <!-- 命中的筛选条件（只在有筛选时出现） -->
+    <div v-if="hasAnyFilter" class="active-filters">
+      <button v-if="country" class="af-chip" type="button" @click="country = ''">{{ countryName }} ✕</button>
+      <button v-if="dateFrom || dateTo" class="af-chip" type="button" @click="dateFrom = ''; dateTo = ''">{{ dateLabel }} ✕</button>
+      <button v-for="t in types" :key="t" class="af-chip" type="button" @click="toggleType(t)">{{ typeInfo(t).label }} ✕</button>
+      <button class="af-reset" type="button" @click="resetFilters">重置</button>
     </div>
 
-    <!-- 行程筛选（多行程防混：快速隔离各行程票据） -->
-    <div v-if="tripStore.trips.length" class="filter-tags" style="margin-top:8px">
-      <button
-        v-for="c in tripChips"
-        :key="c.key"
-        class="filter-tag"
-        :class="{ active: tripFilter === c.key }"
-        type="button"
-        @click="tripFilter = c.key"
-      >{{ c.label }}</button>
+    <!-- 计数 / 多选入口 -->
+    <div class="list-head">
+      <span class="list-count">共 {{ filtered.length }} 张</span>
+      <span class="list-actions">
+        <template v-if="selectionMode">
+          <button class="link-btn" type="button" @click="selectAll">全选</button>
+          <button class="link-btn" type="button" @click="exitSelection">取消</button>
+        </template>
+        <button v-else class="link-btn" type="button" @click="enterSelection(null)">选择</button>
+      </span>
     </div>
 
+    <!-- 卡片流 -->
     <div>
       <div
         v-for="r in filtered"
         :key="r.id"
-        class="receipt-item"
-        :class="{ used: r.status === 'used' }"
-        @click="onItemClick(r)"
+        class="rc"
+        :class="{ used: r.status === 'used', selecting: selectionMode, checked: selectedIds.includes(r.id) }"
+        @click="onCardClick(r)"
+        @touchstart.passive="onTouchStart(r)"
+        @touchmove.passive="cancelPress"
+        @touchend="cancelPress"
+        @touchcancel="cancelPress"
       >
-        <input
-          v-if="selectionMode"
-          type="checkbox"
-          class="ri-check"
-          :checked="selectedIds.includes(r.id)"
-          :disabled="r.status === 'used'"
-          @click.stop
-          @change="toggleSelect(r)"
-        >
-        <div class="ri-thumb">
+        <div class="rc-thumb">
           <img v-if="r.imageUrl" :src="r.imageUrl" alt="">
           <span v-else>🧾</span>
+          <span v-if="selectionMode" class="rc-check" :class="{ on: selectedIds.includes(r.id) }">
+            {{ selectedIds.includes(r.id) ? '✓' : '' }}
+          </span>
         </div>
-        <div class="ri-info">
-          <div class="ri-date">{{ r.date || '—' }}</div>
-          <div class="ri-desc">{{ r.desc }}</div>
-          <div class="ri-meta">
-            <span class="tnum">{{ r.num }}</span>
-            <span class="badge" :class="'badge-' + typeInfo(r.expenseType).badge">{{ typeInfo(r.expenseType).label }}</span>
-            <span v-if="r.status === 'used'" style="font-size:10px">用于 {{ r.usedIn }}</span>
+
+        <div class="rc-main">
+          <div class="rc-top">
+            <span class="rc-merchant">{{ merchantOf(r) }}</span>
+            <StatusBadge :status="r.status" />
           </div>
-        </div>
-        <div class="ri-right">
-          <div class="ri-amt tnum">{{ r.total == null ? '—' : fmtForeign(r.total, r.country) }}</div>
-          <div class="ri-cur">{{ COUNTRIES[r.country].currency }}</div>
-          <StatusBadge :status="r.status" />
+
+          <div class="rc-meta">
+            <span>{{ r.date || '无日期' }}</span>
+            <span class="dot">·</span>
+            <span>{{ typeInfo(r.expenseType).label }}</span>
+            <template v-if="r.tripId">
+              <span class="dot">·</span>
+              <span class="rc-trip">{{ tripNameOf(r.tripId) }}</span>
+            </template>
+            <template v-if="r.status === 'used' && r.usedIn">
+              <span class="dot">·</span>
+              <span class="rc-listno">{{ r.usedIn }}</span>
+            </template>
+          </div>
+
+          <div class="rc-num">{{ r.num }}</div>
+
+          <div v-if="r.status === 'failed'" class="rc-fail">
+            <span class="rc-fail-text">{{ r.failReason || '识别失败' }}</span>
+            <button class="rc-retry" type="button" @click.stop="retryOne(r)">
+              {{ retryingId === r.id ? '提交中…' : '重试' }}
+            </button>
+          </div>
+          <div v-else class="rc-money">
+            <span class="rc-amt">{{ amountText(r) }}</span>
+            <span class="rc-cur">{{ currencyOf(r) }}</span>
+            <span v-if="rateText(r)" class="rc-ref" :class="{ 'is-ref': rateText(r).ref }">{{ rateText(r).text }}</span>
+          </div>
         </div>
       </div>
 
       <div v-if="!filtered.length" class="card empty-state">
         <div class="empty-icon">🗂️</div>
-        <div class="empty-text">没有符合条件的票据</div>
+        <div class="empty-text">{{ hasAnyFilter ? '没有符合筛选条件的票据' : '票据库还是空的，先去录入票据' }}</div>
       </div>
     </div>
 
-    <!-- 批量删除操作栏 -->
+    <!-- 批量操作栏 -->
     <div v-if="selectionMode" class="batch-bar">
-      <label class="batch-all">
-        <input type="checkbox" :checked="allSelected" @change="toggleAll">
-        全选
-      </label>
-      <button class="btn btn-primary btn-sm" :disabled="!selectedIds.length || batchDeleting" @click="batchDelete">
-        🗑️ 删除（{{ selectedIds.length }}）
+      <button class="bb-btn" type="button" :disabled="!allPending || batchBusy" @click="batchConfirm">
+        <span class="bb-ico">✅</span><span>确认</span>
+      </button>
+      <button class="bb-btn" type="button" :disabled="!allAssignable || batchBusy" @click="showTripPicker = true">
+        <span class="bb-ico">🧳</span><span>归入行程</span>
+      </button>
+      <button class="bb-btn" type="button" :disabled="!allEditable || batchBusy" @click="showTypePicker = true">
+        <span class="bb-ico">🏷️</span><span>改类型</span>
+      </button>
+      <button class="bb-btn danger" type="button" :disabled="!allEditable || batchBusy" @click="batchDelete">
+        <span class="bb-ico">🗑️</span><span>删除</span>
       </button>
     </div>
 
     <button class="btn-float no-print" type="button" @click="router.push('/receipt/new')">+</button>
 
-    <!-- 票据详情弹层 -->
+    <!-- 详情弹层 -->
     <van-popup :show="!!active" round position="bottom" style="max-width:420px;left:50%;transform:translateX(-50%)" @update:show="active = null">
       <div v-if="active" style="padding:20px 16px 28px">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
@@ -324,30 +575,37 @@ async function onTripSelect(action) {
             <StatusBadge :status="active.status" />
           </span>
         </div>
+
         <div
           v-if="active.imageUrl"
-          style="border-radius:var(--radius);overflow:hidden;border:1px solid var(--border-light);margin-bottom:12px;height:160px;background:var(--bg);cursor:pointer;position:relative"
+          class="detail-img"
           @click="previewActiveImage"
         >
-          <img :src="active.imageUrl" style="width:100%;height:100%;object-fit:cover;display:block" alt="">
-          <span style="position:absolute;right:8px;bottom:8px;font-size:11px;color:#fff;background:rgba(0,0,0,.45);padding:2px 8px;border-radius:10px">🔍 点击放大</span>
+          <img :src="active.imageUrl" alt="">
+          <span class="detail-img-tip">🔍 点击放大</span>
         </div>
-        <div class="detail-row"><span class="dl">日期</span><span class="dv">{{ active.date }}</span></div>
+
+        <div class="detail-row"><span class="dl">日期</span><span class="dv">{{ dash(active.date) }}</span></div>
         <div class="detail-row"><span class="dl">商户名称</span><span class="dv">{{ dash(active.merchantName) }}</span></div>
         <div class="detail-row"><span class="dl">消费明细</span><span class="dv">{{ active.desc }}</span></div>
-        <div class="detail-row"><span class="dl">总价</span><span class="dv tnum" style="font-weight:700">{{ fmtForeign(active.total, active.country) }} {{ COUNTRIES[active.country].currency }}</span></div>
+        <div class="detail-row">
+          <span class="dl">总价</span>
+          <span class="dv tnum" style="font-weight:700">{{ amountText(active) }} {{ currencyOf(active) }}</span>
+        </div>
         <div v-if="active.confidenceLevel" class="detail-row">
           <span class="dl">识别分档</span>
           <span class="dv">{{ { high: '清晰（高）', medium: '一般（中）', low: '模糊（低）' }[active.confidenceLevel] || active.confidenceLevel }}</span>
         </div>
+        <div v-if="active.tripId" class="detail-row">
+          <span class="dl">所属行程</span><span class="dv" style="color:var(--primary)">{{ tripNameOf(active.tripId) }}</span>
+        </div>
 
-        <!-- 识别明细（v2 items：名称/数量/小计） -->
         <div v-if="activeDetails.length" style="margin-top:12px">
           <div style="font-size:12px;font-weight:600;margin-bottom:6px">📋 识别明细（{{ activeDetails.length }}项）</div>
           <div
             v-for="(d, i) in activeDetails"
             :key="i"
-            style="display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:7px 0;border-bottom:1px solid var(--border-light)"
+            class="detail-item"
           >
             <div style="flex:1;min-width:0;word-break:break-all">{{ dash(d.name) }}</div>
             <div style="text-align:right;white-space:nowrap;color:var(--text-secondary)">
@@ -357,9 +615,11 @@ async function onTripSelect(action) {
           </div>
         </div>
 
-        <div v-if="active.tripId" class="detail-row" style="margin-top:8px">
-          <span class="dl">所属行程</span><span class="dv" style="color:var(--primary)">{{ tripNameOf(active.tripId) }}</span>
-        </div>
+        <button
+          v-if="active.status === 'failed'"
+          class="btn btn-outline no-print" style="width:100%;margin-top:16px" type="button"
+          :disabled="!!retryingId" @click="retryOne(active)"
+        >{{ retryingId === active.id ? '提交中…' : '🔄 重试识别' }}</button>
 
         <button
           class="btn btn-outline no-print" style="width:100%;margin-top:16px" type="button"
@@ -373,7 +633,75 @@ async function onTripSelect(action) {
       </div>
     </van-popup>
 
-    <!-- 归入行程选择 -->
+    <!-- 日期弹层 -->
+    <van-popup v-model:show="showDatePop" round position="bottom" style="max-width:420px;left:50%;transform:translateX(-50%)">
+      <div class="pop-body">
+        <div class="pop-title">按票据日期筛选</div>
+        <div class="quick-row">
+          <button class="af-chip" type="button" @click="pickQuickRange(7)">近7天</button>
+          <button class="af-chip" type="button" @click="pickQuickRange(30)">近30天</button>
+          <button class="af-chip" type="button" @click="pickQuickRange(0)">本月</button>
+          <button class="af-chip" type="button" @click="dateDraft.from = ''; dateDraft.to = ''">清除</button>
+        </div>
+        <div class="date-row">
+          <input v-model="dateDraft.from" class="form-input" type="date">
+          <span class="date-sep">至</span>
+          <input v-model="dateDraft.to" class="form-input" type="date">
+        </div>
+        <button class="btn btn-primary" style="width:100%;margin-top:14px" type="button" @click="applyDate">确定</button>
+      </div>
+    </van-popup>
+
+    <!-- 筛选弹层：国家 + 费用类型 -->
+    <van-popup v-model:show="showFilterPop" round position="bottom" style="max-width:420px;left:50%;transform:translateX(-50%)">
+      <div class="pop-body">
+        <div class="pop-title">筛选</div>
+
+        <div class="pop-label">国家</div>
+        <button class="picker-input" type="button" @click="countryPickerShow = true">
+          {{ country ? `${COUNTRIES[country].flag} ${COUNTRIES[country].name}` : '全部国家' }}
+        </button>
+
+        <div class="pop-label" style="margin-top:14px">消费类型（可多选）</div>
+        <div class="type-grid">
+          <button
+            v-for="t in EXPENSE_TYPES"
+            :key="t.key"
+            class="type-chip"
+            :class="{ on: types.includes(t.key) }"
+            type="button"
+            @click="toggleType(t.key)"
+          >{{ t.icon }} {{ t.label }}</button>
+        </div>
+
+        <div style="display:flex;gap:10px;margin-top:18px">
+          <button class="btn btn-outline" style="flex:1" type="button" @click="resetFilters">重置</button>
+          <button class="btn btn-primary" style="flex:2" type="button" @click="showFilterPop = false">确定</button>
+        </div>
+      </div>
+    </van-popup>
+
+    <CountryPicker v-model:show="countryPickerShow" v-model="country" />
+
+    <!-- 批量归入行程 -->
+    <van-action-sheet
+      v-model:show="showTripPicker"
+      :actions="assignableTrips.map(t => ({ name: t.title, subname: `${t.num} · ${t.count}张`, tripId: t.id }))"
+      cancel-text="取消"
+      description="选择要归入的行程（仅进行中的行程）"
+      @select="(a) => batchAssign(a.tripId)"
+    />
+
+    <!-- 批量改费用类型 -->
+    <van-action-sheet
+      v-model:show="showTypePicker"
+      :actions="typeActions"
+      cancel-text="取消"
+      description="调整选中票据的费用类型"
+      @select="(a) => batchChangeType(a.key)"
+    />
+
+    <!-- 单张归入行程 -->
     <van-action-sheet
       v-model:show="tripSheetShow"
       :actions="tripActions"
@@ -384,9 +712,267 @@ async function onTripSelect(action) {
 </template>
 
 <style scoped>
-/* 批量选择：行内勾选框 */
-.ri-check { width: 18px; height: 18px; accent-color: var(--primary); flex-shrink: 0; }
-/* 批量删除底部操作栏 */
+/* ===== 顶部两行查询区 ===== */
+.query-row {
+  border-radius: var(--radius);
+  overflow: hidden;
+  margin-bottom: 8px;
+  box-shadow: var(--shadow-xs);
+}
+.query-row :deep(.van-dropdown-menu__bar) {
+  box-shadow: none;
+  height: 42px;
+}
+.query-row :deep(.van-dropdown-menu__title) {
+  font-size: 14px;
+}
+
+.query-row2 {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.date-btn,
+.filter-btn {
+  flex: none;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--text-secondary);
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.date-btn.active,
+.filter-btn.active {
+  color: var(--primary);
+  border-color: var(--primary);
+  background: var(--primary-light);
+}
+.date-ico { font-size: 13px; }
+.filter-dot {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+}
+.search-input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius);
+  background: var(--card);
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.search-input::placeholder { color: var(--text-tertiary); }
+
+/* ===== 筛选摘要 ===== */
+.active-filters {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px 0 6px;
+  -webkit-overflow-scrolling: touch;
+}
+.af-chip {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 14px;
+  border: 1px solid var(--primary);
+  background: var(--primary-light);
+  color: var(--primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.af-reset {
+  flex: none;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  background: none;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* ===== 计数行 ===== */
+.list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 2px 8px;
+}
+.list-count { font-size: 12px; color: var(--text-secondary); }
+.list-actions { display: flex; gap: 12px; }
+.link-btn {
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: 12px;
+  color: var(--primary);
+  cursor: pointer;
+}
+
+/* ===== 票据卡片 ===== */
+.rc {
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  margin-bottom: 10px;
+  background: var(--card);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-xs);
+  cursor: pointer;
+  transition: transform var(--transition), background var(--transition);
+}
+.rc:active { transform: scale(0.99); }
+.rc.used { background: #fafbfc; }
+.rc.selecting { padding-left: 10px; }
+.rc.checked { border-color: var(--primary); background: var(--primary-light); }
+
+.rc-thumb {
+  position: relative;
+  width: 60px;
+  height: 60px;
+  flex: none;
+  border-radius: var(--radius-sm);
+  background: #f0f2f5;
+  border: 1px solid var(--border-light);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+}
+.rc-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.rc.used .rc-thumb img { filter: grayscale(1); opacity: 0.75; }
+
+.rc-check {
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid #fff;
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+.rc-check.on { background: var(--primary); }
+
+.rc-main { flex: 1; min-width: 0; }
+
+.rc-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rc-merchant {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rc.used .rc-merchant { color: var(--text-secondary); }
+
+.rc-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.rc-meta .dot { color: var(--text-tertiary); }
+.rc-trip { overflow: hidden; text-overflow: ellipsis; }
+.rc-listno {
+  padding: 0 6px;
+  border-radius: 8px;
+  background: #eef1f5;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.rc-num {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.rc-money {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 4px;
+  flex-wrap: wrap;
+}
+.rc-amt {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.rc-cur { font-size: 11px; color: var(--text-secondary); }
+.rc-ref {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.rc-ref.is-ref { color: var(--text-tertiary); }
+
+.rc-fail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.rc-fail-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--danger);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rc-retry {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--danger);
+  border-radius: 12px;
+  background: none;
+  color: var(--danger);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* ===== 批量操作栏 ===== */
 .batch-bar {
   position: fixed;
   left: 50%;
@@ -395,15 +981,99 @@ async function onTripSelect(action) {
   width: min(100%, 420px);
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
+  justify-content: space-around;
+  gap: 4px;
+  padding: 8px 10px;
   background: var(--card);
-  border: 1px solid var(--border-light);
+  border-top: 1px solid var(--border-light);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
   z-index: 100;
 }
-.batch-all { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
-.batch-all input { width: 18px; height: 18px; accent-color: var(--primary); }
+.bb-btn {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 0;
+  border: none;
+  background: none;
+  color: var(--text-primary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.bb-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.bb-btn.danger { color: var(--danger); }
+.bb-ico { font-size: 17px; line-height: 1; }
+
+/* ===== 详情弹层 ===== */
+.detail-img {
+  position: relative;
+  height: 160px;
+  margin-bottom: 12px;
+  border-radius: var(--radius);
+  overflow: hidden;
+  border: 1px solid var(--border-light);
+  background: var(--bg);
+  cursor: pointer;
+}
+.detail-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.detail-img-tip {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  font-size: 11px;
+}
+.detail-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border-light);
+}
+
+/* ===== 弹层通用 ===== */
+.pop-body { padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); }
+.pop-title { font-size: 16px; font-weight: 600; margin-bottom: 14px; }
+.pop-label { font-size: 12px; color: var(--text-secondary); margin-bottom: 8px; }
+.quick-row { display: flex; gap: 8px; margin-bottom: 12px; }
+.date-row { display: flex; align-items: center; gap: 8px; }
+.date-sep { font-size: 12px; color: var(--text-secondary); }
+.type-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+.type-chip {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border-light);
+  border-radius: 16px;
+  background: var(--card);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.type-chip.on {
+  border-color: var(--primary);
+  background: var(--primary-light);
+  color: var(--primary);
+}
+.has-batch-bar { padding-bottom: 132px; }
+
+/* 兼容已有选择型输入框样式 */
+.picker-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--text-primary);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
 </style>

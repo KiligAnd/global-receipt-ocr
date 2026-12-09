@@ -25,12 +25,16 @@ function getRow(id) {
 }
 
 // 带清单编号的查询行（前端“用于 EL-xxx”依赖该字段）
+// 同时带出清单明细里的汇率与人民币金额，列表页可直接展示
+const RECEIPT_LIST_SELECT = `
+  SELECT r.*, l.num AS list_num, i.rate_int AS item_rate_int, i.rmb_amount AS item_rmb
+  FROM receipts r
+  LEFT JOIN expense_lists l ON l.id = r.list_id
+  LEFT JOIN expense_items i ON i.list_id = r.list_id AND i.receipt_id = r.id
+`
+
 function getRowWithList(id) {
-  return db.prepare(`
-    SELECT r.*, l.num AS list_num FROM receipts r
-    LEFT JOIN expense_lists l ON l.id = r.list_id
-    WHERE r.id = ? AND r.deleted_at IS NULL
-  `).get(id)
+  return db.prepare(`${RECEIPT_LIST_SELECT} WHERE r.id = ? AND r.deleted_at IS NULL`).get(id)
 }
 
 // 图片落盘并登记：sha256 服务端算，phash 由前端解码后随请求带上
@@ -100,8 +104,7 @@ router.get('/', (req, res) => {
   }
 
   const rows = db.prepare(`
-    SELECT r.*, l.num AS list_num FROM receipts r
-    LEFT JOIN expense_lists l ON l.id = r.list_id
+    ${RECEIPT_LIST_SELECT}
     WHERE ${conditions.join(' AND ')}
     ORDER BY r.created_at DESC
   `).all(...args)
@@ -194,49 +197,73 @@ function confirmOne(id, payload, actor) {
   }
   assertTransition('receipt', row.status, 'confirmed')
 
-  const currency = payload.currency ? String(payload.currency).toUpperCase() : row.currency
-  const currencyRow = db.prepare('SELECT 1 FROM currencies WHERE code = ?').get(currency)
+  // asIs：批量确认场景，直接确认库里的值；否则取前端表单
+  const asIs = payload.asIs === true
+  const targetCurrency = asIs
+    ? row.currency
+    : String(payload.currency || row.currency).toUpperCase()
+
+  const currencyRow = db.prepare('SELECT 1 FROM currencies WHERE code = ?').get(targetCurrency)
   if (!currencyRow) {
     const err = new Error('币种无效')
     err.status = 400
     throw err
   }
 
-  const billDate = String(payload.date || '')
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(billDate)) {
+  const billDate = asIs ? row.bill_date : String(payload.date || '')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(billDate || '')) {
     const err = new Error('日期格式无效')
     err.status = 400
     throw err
   }
-  const description = String(payload.desc || '').trim()
+
+  const description = asIs ? row.description : String(payload.desc || '').trim()
   if (!description) {
     const err = new Error('消费明细不能为空')
     err.status = 400
     throw err
   }
-  const totalMinor = toMinor(payload.total, currency)
+
+  const totalMinor = asIs ? row.total_amount : toMinor(payload.total, targetCurrency)
   if (totalMinor == null || totalMinor <= 0) {
     const err = new Error('总价必须大于0')
     err.status = 400
     throw err
   }
 
-  const next = {
-    currency,
-    bill_date: billDate,
-    merchant: payload.merchantName ? String(payload.merchantName) : null,
-    description,
-    unit_price: toMinor(payload.unitPrice, currency),
-    quantity: payload.quantity == null || payload.quantity === '' ? null : Number(payload.quantity),
-    total_amount: totalMinor,
-    tax_amount: toMinor(payload.taxAmount, currency),
-    invoice_no: payload.invoiceNo ? String(payload.invoiceNo).replace(/\s+/g, '') : null,
-    details: Array.isArray(payload.details) && payload.details.length ? JSON.stringify(payload.details) : null,
-    confidence_doc: payload.confidenceLevel || row.confidence_doc,
-    confidence_score: payload.confidenceScore == null ? row.confidence_score : Number(payload.confidenceScore),
-    review_status: payload.reviewStatus || row.review_status,
-    warnings: Array.isArray(payload.warnings) && payload.warnings.length ? JSON.stringify(payload.warnings) : row.warnings,
-  }
+  const next = asIs
+    ? {
+        currency: row.currency,
+        bill_date: row.bill_date,
+        merchant: row.merchant,
+        description: row.description,
+        unit_price: row.unit_price,
+        quantity: row.quantity,
+        total_amount: row.total_amount,
+        tax_amount: row.tax_amount,
+        invoice_no: row.invoice_no,
+        details: row.details,
+        confidence_doc: row.confidence_doc,
+        confidence_score: row.confidence_score,
+        review_status: row.review_status,
+        warnings: row.warnings,
+      }
+    : {
+        currency: targetCurrency,
+        bill_date: billDate,
+        merchant: payload.merchantName ? String(payload.merchantName) : null,
+        description,
+        unit_price: toMinor(payload.unitPrice, targetCurrency),
+        quantity: payload.quantity == null || payload.quantity === '' ? null : Number(payload.quantity),
+        total_amount: totalMinor,
+        tax_amount: toMinor(payload.taxAmount, targetCurrency),
+        invoice_no: payload.invoiceNo ? String(payload.invoiceNo).replace(/\s+/g, '') : null,
+        details: Array.isArray(payload.details) && payload.details.length ? JSON.stringify(payload.details) : null,
+        confidence_doc: payload.confidenceLevel || row.confidence_doc,
+        confidence_score: payload.confidenceScore == null ? row.confidence_score : Number(payload.confidenceScore),
+        review_status: payload.reviewStatus || row.review_status,
+        warnings: Array.isArray(payload.warnings) && payload.warnings.length ? JSON.stringify(payload.warnings) : row.warnings,
+      }
 
   // 查重：L1/L2 图片级阻断不给强制保存出口；L3 要素级可填说明强制保存
   const dup = findDuplicates(db, {
@@ -336,7 +363,8 @@ router.post('/batch-confirm', (req, res) => {
   const failed = []
   for (const id of ids) {
     try {
-      ok.push(confirmOne(id, { ...(req.body || {}), id: undefined }, actor))
+      // 批量确认按库内已有值确认，不接受逐张表单字段
+      ok.push(confirmOne(id, { asIs: true, force: req.body?.force, note: req.body?.note }, actor))
     } catch (e) {
       const row = getRow(id)
       failed.push({ id, num: row?.num || id, reason: e.message || '确认失败' })
