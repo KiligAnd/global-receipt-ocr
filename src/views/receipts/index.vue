@@ -50,7 +50,6 @@ onMounted(async () => {
 // ===== 下拉选项 =====
 const STATUS_OPTIONS = [
   { text: '全部状态', value: 'all' },
-  { text: '待识别', value: 'queued' },
   { text: '识别中', value: 'recognizing' },
   { text: '待确认', value: 'pending' },
   { text: '识别失败', value: 'failed' },
