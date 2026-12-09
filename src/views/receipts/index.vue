@@ -7,7 +7,7 @@ import { typeInfo, typeActions } from '@/config/expenseTypes'
 import { useReceiptStore } from '@/stores/receipt'
 import { useTripStore } from '@/stores/trip'
 import { api } from '@/services/api'
-import CountryPicker from '@/components/common/CountryPicker.vue'
+import MultiSelectPicker from '@/components/common/MultiSelectPicker.vue'
 import ExpenseTypePicker from '@/components/common/ExpenseTypePicker.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import FloatAddButton from '@/components/common/FloatAddButton.vue'
@@ -18,21 +18,22 @@ const tripStore = useTripStore()
 
 // ===== 顶部查询区 =====
 // 第一行：状态、行程、国家、一键清除；第二行：日期、消费类型、模糊查询、查询按钮
-const status = ref('all')
-const tripFilter = ref('all')
+// 四个筛选项都支持多选，交互统一为“底部弹层 + 搜索 + 勾选 + 确定”
+const statuses = ref([])
+const tripFilters = ref([])
+const countriesFilter = ref([])
+const types = ref([])
 
 const dateFrom = ref('')
 const dateTo = ref('')
 const keyword = ref('') // 输入框内容
 const appliedKeyword = ref('') // 点“查询”后才生效，避免边输边闪
 
-// 国家 + 费用类型（点开弹层，可输入搜索）
-const country = ref('')
-const types = ref([])
-
 const showDatePop = ref(false)
 const showTypeFilter = ref(false)
-const countryPickerShow = ref(false)
+const showStatusPicker = ref(false)
+const showTripFilterPicker = ref(false)
+const showCountryFilter = ref(false)
 const dateDraft = reactive({ from: '', to: '' })
 
 // 输入框被清空时同步清掉已生效的查询词，避免列表还停在上一次结果
@@ -46,9 +47,9 @@ function runQuery() {
 
 // 是否还有任何生效的筛选条件（决定清除按钮的可用状态）
 const hasActiveQuery = computed(() => {
-  return status.value !== 'all' ||
-    tripFilter.value !== 'all' ||
-    !!country.value ||
+  return statuses.value.length > 0 ||
+    tripFilters.value.length > 0 ||
+    countriesFilter.value.length > 0 ||
     types.value.length > 0 ||
     !!dateFrom.value ||
     !!dateTo.value ||
@@ -57,9 +58,9 @@ const hasActiveQuery = computed(() => {
 
 // 一键清除全部条件：状态、行程、国家、类型、日期、关键字
 function clearAllQuery() {
-  status.value = 'all'
-  tripFilter.value = 'all'
-  country.value = ''
+  statuses.value = []
+  tripFilters.value = []
+  countriesFilter.value = []
   types.value = []
   dateFrom.value = ''
   dateTo.value = ''
@@ -83,46 +84,39 @@ onMounted(async () => {
   }
 })
 
-// ===== 下拉选项 =====
-const STATUS_OPTIONS = [
-  { text: '全部状态', value: 'all' },
-  { text: '识别中', value: 'recognizing' },
-  { text: '待确认', value: 'pending' },
-  { text: '识别失败', value: 'failed' },
-  { text: '已确认', value: 'confirmed' },
-  { text: '已使用', value: 'used' },
+// ===== 下拉选项（统一多选）=====
+const STATUS_FILTER_OPTIONS = [
+  { value: 'recognizing', label: '识别中' },
+  { value: 'pending', label: '待确认' },
+  { value: 'failed', label: '识别失败' },
+  { value: 'confirmed', label: '已确认' },
+  { value: 'used', label: '已使用' },
 ]
 
-const tripOptions = computed(() => [
-  { text: '不限行程', value: 'all' },
-  { text: '未归集', value: 'none' },
-  ...tripStore.trips.map((t) => ({ text: t.title, value: t.id })),
+const tripFilterOptions = computed(() => [
+  { value: 'none', label: '未归集' },
+  ...tripStore.trips.map((t) => ({ value: t.id, label: t.title })),
 ])
 
-// 第一行两个筛选用紧凑按钮 + 底部选择器
-// 不用下拉菜单组件：它会把整条工具栏横向拉满，和下面一行按钮的视觉重量不一致
-const showStatusFilter = ref(false)
-const showTripFilter = ref(false)
+const countryFilterOptions = computed(() => Object.entries(COUNTRIES).map(([key, c]) => ({
+  value: key,
+  label: c.name,
+  icon: c.flag,
+  extra: c.currency,
+})))
 
-const statusLabel = computed(() => STATUS_OPTIONS.find((o) => o.value === status.value)?.text || '全部状态')
-const tripLabel = computed(() => tripOptions.value.find((o) => o.value === tripFilter.value)?.text || '不限行程')
-
-const statusActions = computed(() =>
-  STATUS_OPTIONS.map((o) => ({ name: o.value === status.value ? `${o.text} ✓` : o.text, value: o.value }))
-)
-const tripFilterActions = computed(() =>
-  tripOptions.value.map((o) => ({ name: o.value === tripFilter.value ? `${o.text} ✓` : o.text, value: o.value }))
-)
-
-function pickStatus(action) {
-  status.value = action.value
-  showStatusFilter.value = false
+// 按钮文案：未选显示占位，单选显示具体名称，多选显示数量
+function multiLabel(selected, options, emptyText, unit) {
+  if (!selected.length) return emptyText
+  if (selected.length === 1) {
+    return options.find((o) => o.value === selected[0])?.label || emptyText
+  }
+  return `${selected.length} ${unit}`
 }
 
-function pickTripFilter(action) {
-  tripFilter.value = action.value
-  showTripFilter.value = false
-}
+const statusLabel = computed(() => multiLabel(statuses.value, STATUS_FILTER_OPTIONS, '全部状态', '个状态'))
+const tripLabel = computed(() => multiLabel(tripFilters.value, tripFilterOptions.value, '不限行程', '个行程'))
+const countryLabel = computed(() => multiLabel(countriesFilter.value, countryFilterOptions.value, '全部国家', '个国家'))
 
 const tripNameOf = (id) => tripStore.trips.find((t) => t.id === id)?.title || ''
 
@@ -131,12 +125,19 @@ const keywordLower = computed(() => appliedKeyword.value.toLowerCase())
 
 const filtered = computed(() => {
   return receiptStore.receipts.filter((r) => {
-    if (status.value !== 'all' && r.status !== status.value) return false
+    if (statuses.value.length && !statuses.value.includes(r.status)) return false
 
-    if (tripFilter.value === 'none' && r.tripId) return false
-    if (tripFilter.value !== 'all' && tripFilter.value !== 'none' && r.tripId !== tripFilter.value) return false
+    // 行程：多选；勾了「未归集」表示只要没有行程的票据
+    if (tripFilters.value.length) {
+      const includeNone = tripFilters.value.includes('none')
+      if (r.tripId) {
+        if (!tripFilters.value.includes(r.tripId)) return false
+      } else if (!includeNone) {
+        return false
+      }
+    }
 
-    if (country.value && r.country !== country.value) return false
+    if (countriesFilter.value.length && !countriesFilter.value.includes(r.country)) return false
     if (dateFrom.value && (!r.date || r.date < dateFrom.value)) return false
     if (dateTo.value && (!r.date || r.date > dateTo.value)) return false
     if (types.value.length && !types.value.includes(r.expenseType)) return false
@@ -150,7 +151,7 @@ const filtered = computed(() => {
 })
 
 // ===== 筛选条件摘要 =====
-const hasAnyFilter = computed(() => !!country.value || !!types.value.length || !!dateFrom.value || !!dateTo.value)
+const hasAnyFilter = computed(() => countriesFilter.value.length > 0 || types.value.length > 0 || !!dateFrom.value || !!dateTo.value)
 const typeLabel = computed(() => {
   if (!types.value.length) return '全部消费类型'
   if (types.value.length === 1) return typeInfo(types.value[0]).label
@@ -161,8 +162,6 @@ const dateLabel = computed(() => {
   const short = (d) => (d ? d.slice(5) : '…')
   return `${short(dateFrom.value)}~${short(dateTo.value)}`
 })
-
-const countryLabel = computed(() => (country.value ? COUNTRIES[country.value]?.name || country.value : '全部国家'))
 
 function openDatePop() {
   dateDraft.from = dateFrom.value
@@ -494,13 +493,13 @@ async function deleteActive() {
   <div class="page-body with-tab" :class="{ 'has-batch-bar': selectionMode }">
     <!-- 第一行：状态 / 行程 / 国家 / 一键清除 -->
     <div class="query-row1">
-      <button class="dd-btn" :class="{ active: status !== 'all' }" type="button" @click="showStatusFilter = true">
+      <button class="dd-btn" :class="{ active: statuses.length > 0 }" type="button" @click="showStatusPicker = true">
         <span class="dd-text">{{ statusLabel }}</span><span class="dd-arrow">▾</span>
       </button>
-      <button class="dd-btn" :class="{ active: tripFilter !== 'all' }" type="button" @click="showTripFilter = true">
+      <button class="dd-btn" :class="{ active: tripFilters.length > 0 }" type="button" @click="showTripFilterPicker = true">
         <span class="dd-text">{{ tripLabel }}</span><span class="dd-arrow">▾</span>
       </button>
-      <button class="dd-btn" :class="{ active: !!country }" type="button" @click="countryPickerShow = true">
+      <button class="dd-btn" :class="{ active: countriesFilter.length > 0 }" type="button" @click="showCountryFilter = true">
         <span class="dd-text">{{ countryLabel }}</span><span class="dd-arrow">▾</span>
       </button>
       <button
@@ -715,8 +714,32 @@ async function deleteActive() {
       </div>
     </van-popup>
 
-    <CountryPicker v-model:show="countryPickerShow" v-model="country" />
     <ExpenseTypePicker v-model:show="showTypeFilter" v-model="types" />
+    <!-- 状态 / 行程 / 国家：与消费类型同一套多选弹层 -->
+    <MultiSelectPicker
+      v-model:show="showStatusPicker"
+      v-model="statuses"
+      title="按票据状态筛选"
+      placeholder="搜索状态"
+      :options="STATUS_FILTER_OPTIONS"
+      empty-text="没有匹配的状态"
+    />
+    <MultiSelectPicker
+      v-model:show="showTripFilterPicker"
+      v-model="tripFilters"
+      title="按所属行程筛选"
+      placeholder="搜索行程"
+      :options="tripFilterOptions"
+      empty-text="没有匹配的行程"
+    />
+    <MultiSelectPicker
+      v-model:show="showCountryFilter"
+      v-model="countriesFilter"
+      title="按国家筛选"
+      placeholder="搜索国家 / 币种，如：菲律宾、PHP"
+      :options="countryFilterOptions"
+      empty-text="没有匹配的国家"
+    />
 
     <!-- 批量归入行程 -->
     <van-action-sheet
@@ -734,22 +757,6 @@ async function deleteActive() {
       cancel-text="取消"
       description="调整选中票据的费用类型"
       @select="(a) => batchChangeType(a.key)"
-    />
-
-    <!-- 状态 / 行程 选择器 -->
-    <van-action-sheet
-      v-model:show="showStatusFilter"
-      :actions="statusActions"
-      cancel-text="取消"
-      description="按票据状态筛选"
-      @select="pickStatus"
-    />
-    <van-action-sheet
-      v-model:show="showTripFilter"
-      :actions="tripFilterActions"
-      cancel-text="取消"
-      description="按所属行程筛选"
-      @select="pickTripFilter"
     />
 
     <!-- 单张归入行程 -->
