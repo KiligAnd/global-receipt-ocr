@@ -139,7 +139,7 @@ const dateLabel = computed(() => {
 })
 
 const countryName = computed(() => (country.value ? COUNTRIES[country.value]?.name || country.value : ''))
-const typeNames = computed(() => types.value.map((t) => typeInfo(t).label))
+const countryLabel = computed(() => (country.value ? COUNTRIES[country.value]?.name || country.value : '全部国家'))
 
 function toggleType(key) {
   const i = types.value.indexOf(key)
@@ -487,13 +487,19 @@ async function deleteActive() {
 
 <template>
   <div class="page-body with-tab" :class="{ 'has-batch-bar': selectionMode }">
-    <!-- 第一行：状态 + 行程（紧凑选择按钮） -->
+    <!-- 第一行：状态 / 行程 / 国家 / 消费类型 -->
     <div class="query-row1">
       <button class="dd-btn" :class="{ active: status !== 'all' }" type="button" @click="showStatusFilter = true">
-        {{ statusLabel }}<span class="dd-arrow">▾</span>
+        <span class="dd-text">{{ statusLabel }}</span><span class="dd-arrow">▾</span>
       </button>
       <button class="dd-btn" :class="{ active: tripFilter !== 'all' }" type="button" @click="showTripFilter = true">
-        {{ tripLabel }}<span class="dd-arrow">▾</span>
+        <span class="dd-text">{{ tripLabel }}</span><span class="dd-arrow">▾</span>
+      </button>
+      <button class="dd-btn" :class="{ active: !!country }" type="button" @click="countryPickerShow = true">
+        <span class="dd-text">{{ countryLabel }}</span><span class="dd-arrow">▾</span>
+      </button>
+      <button class="dd-btn" :class="{ active: types.length > 0 }" type="button" @click="showTypeFilter = true">
+        <span class="dd-text">{{ typeLabel }}</span><span class="dd-arrow">▾</span>
       </button>
     </div>
 
@@ -511,15 +517,7 @@ async function deleteActive() {
       <button class="search-btn" type="button" @click="runQuery">查询</button>
     </div>
 
-    <!-- 第三行：国家 + 消费类型（点开弹层，可输入搜索） -->
-    <div class="query-row3">
-      <button class="dd-btn" :class="{ active: !!country }" type="button" @click="countryPickerShow = true">
-        {{ country ? `${COUNTRIES[country].flag} ${COUNTRIES[country].name}` : '全部国家' }}<span class="dd-arrow">▾</span>
-      </button>
-      <button class="dd-btn" :class="{ active: types.length > 0 }" type="button" @click="showTypeFilter = true">
-        {{ typeLabel }}<span class="dd-arrow">▾</span>
-      </button>
-    </div>
+    <!-- 第三行已并入第一行，这里保留空位由样式控制间距 -->
 
     <!-- 命中的筛选条件（只在有筛选时出现） -->
     <div v-if="hasAnyFilter" class="active-filters">
@@ -760,22 +758,26 @@ async function deleteActive() {
 /* ===== 顶部两行查询区 ===== */
 .query-row1 {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   margin-bottom: 8px;
 }
 .dd-btn {
+  flex: 1 1 0;
+  min-width: 0;
   height: 36px;
-  max-width: 56%;
-  padding: 0 12px;
+  padding: 0 8px;
   border: 1px solid var(--border-light);
   border-radius: var(--radius);
   background: var(--card);
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: 12px;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
+  gap: 2px;
   cursor: pointer;
+}
+.dd-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -797,12 +799,6 @@ async function deleteActive() {
   align-items: center;
   margin-bottom: 6px;
 }
-.query-row3 {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-
 .date-btn,
 .search-btn {
   flex: none;
