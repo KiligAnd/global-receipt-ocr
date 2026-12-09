@@ -586,10 +586,7 @@ async function deleteActive() {
         </div>
 
         <div class="rc-main">
-          <div class="rc-top">
-            <span class="rc-merchant">{{ merchantOf(r) }}</span>
-            <StatusBadge :status="r.status" />
-          </div>
+          <div class="rc-merchant">{{ merchantOf(r) }}</div>
 
           <div class="rc-meta">
             <span>{{ r.date || '无日期' }}</span>
@@ -613,9 +610,12 @@ async function deleteActive() {
               {{ retryingId === r.id ? '提交中…' : '重试' }}
             </button>
           </div>
-          <div v-else class="rc-money">
-            <span class="rc-amt">{{ rmbOf(r) }}</span>
-          </div>
+        </div>
+
+        <!-- 金额与状态固定在右侧，便于纵向扫读 -->
+        <div class="rc-right">
+          <span class="rc-amt">{{ rmbOf(r) }}</span>
+          <StatusBadge :status="r.status" />
         </div>
       </div>
 
@@ -982,14 +982,7 @@ async function deleteActive() {
 
 .rc-main { flex: 1; min-width: 0; }
 
-.rc-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
 .rc-merchant {
-  flex: 1;
-  min-width: 0;
   font-size: 15px;
   font-weight: 600;
   color: var(--text-primary);
@@ -1026,20 +1019,22 @@ async function deleteActive() {
   font-variant-numeric: tabular-nums;
 }
 
-.rc-money {
+.rc-right {
+  flex: none;
   display: flex;
-  align-items: baseline;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
   gap: 6px;
-  margin-top: 4px;
-  flex-wrap: wrap;
+  min-width: 76px;
 }
 .rc-amt {
   font-size: 17px;
   font-weight: 700;
   color: var(--text-primary);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.rc-cur { font-size: 11px; color: var(--text-secondary); }
 
 .rc-fail {
   display: flex;
