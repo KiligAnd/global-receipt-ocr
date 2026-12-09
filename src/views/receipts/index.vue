@@ -16,7 +16,7 @@ const receiptStore = useReceiptStore()
 const tripStore = useTripStore()
 
 // ===== 顶部查询区 =====
-// 第一行：状态、行程；第二行：日期、模糊查询、查询按钮；第三行：国家、消费类型
+// 第一行：状态、行程、国家、一键清除；第二行：日期、消费类型、模糊查询、查询按钮
 const status = ref('all')
 const tripFilter = ref('all')
 
@@ -151,7 +151,7 @@ const filtered = computed(() => {
 // ===== 筛选条件摘要 =====
 const hasAnyFilter = computed(() => !!country.value || !!types.value.length || !!dateFrom.value || !!dateTo.value)
 const typeLabel = computed(() => {
-  if (!types.value.length) return '全部类型'
+  if (!types.value.length) return '全部消费类型'
   if (types.value.length === 1) return typeInfo(types.value[0]).label
   return `${types.value.length} 个类型`
 })
@@ -505,7 +505,7 @@ async function deleteActive() {
 
 <template>
   <div class="page-body with-tab" :class="{ 'has-batch-bar': selectionMode }">
-    <!-- 第一行：状态 / 行程 / 国家 / 消费类型 -->
+    <!-- 第一行：状态 / 行程 / 国家 / 一键清除 -->
     <div class="query-row1">
       <button class="dd-btn" :class="{ active: status !== 'all' }" type="button" @click="showStatusFilter = true">
         <span class="dd-text">{{ statusLabel }}</span><span class="dd-arrow">▾</span>
@@ -516,9 +516,6 @@ async function deleteActive() {
       <button class="dd-btn" :class="{ active: !!country }" type="button" @click="countryPickerShow = true">
         <span class="dd-text">{{ countryLabel }}</span><span class="dd-arrow">▾</span>
       </button>
-      <button class="dd-btn" :class="{ active: types.length > 0 }" type="button" @click="showTypeFilter = true">
-        <span class="dd-text">{{ typeLabel }}</span><span class="dd-arrow">▾</span>
-      </button>
       <button
         class="dd-clear"
         type="button"
@@ -528,15 +525,18 @@ async function deleteActive() {
       >✕</button>
     </div>
 
-    <!-- 第二行：日期 + 模糊查询 + 查询 -->
+    <!-- 第二行：日期 + 消费类型 + 模糊查询 + 查询 -->
     <div class="query-row2">
       <button class="date-btn" :class="{ active: !!dateFrom || !!dateTo }" type="button" @click="openDatePop">
         <span class="date-ico">📅</span>{{ dateLabel }}
       </button>
+      <button class="dd-btn row2-btn" :class="{ active: types.length > 0 }" type="button" @click="showTypeFilter = true">
+        <span class="dd-text">{{ typeLabel }}</span><span class="dd-arrow">▾</span>
+      </button>
       <input
         v-model="keyword"
         class="search-input"
-        placeholder="编号 / 商户 / 票号，如 20261209"
+        placeholder="编号 / 商户 / 票号"
         @keyup.enter="runQuery"
       >
       <button class="search-btn" type="button" @click="runQuery">查询</button>
@@ -834,6 +834,12 @@ async function deleteActive() {
 .dd-clear:disabled {
   opacity: 0.35;
   cursor: not-allowed;
+}
+
+/* 第二行的消费类型按钮：不参与等分，按文字宽度且限制最大宽度 */
+.dd-btn.row2-btn {
+  flex: none;
+  max-width: 116px;
 }
 
 .query-row2 {
