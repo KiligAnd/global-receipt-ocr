@@ -1,0 +1,165 @@
+// 数据库行 → 接口返回结构
+// 原则：对前端的字段名保持不变（camelCase），只在这里做金额单位换算
+// 这样前端页面几乎不用改，改动集中在服务端
+
+import { db } from './db.js'
+import { fromMinor, fromRateInt, rmbFromMinor } from './money.js'
+
+const parseJson = (s) => {
+  if (s == null || s === '') return null
+  try { return JSON.parse(s) } catch { return null }
+}
+
+// 票据图片地址（按段序）
+export function imageUrlsOf(receiptId) {
+  return db.prepare('SELECT file_name FROM receipt_images WHERE receipt_id = ? ORDER BY seq')
+    .all(receiptId)
+    .map((r) => `/uploads/${r.file_name}`)
+}
+
+// 票据：前端契约保持 date/desc/total/unitPrice 等旧字段名
+export function mapReceipt(row, options = {}) {
+  // 列表接口会批量预取图片地址，避免逐行查库
+  const urls = options.imageUrls || imageUrlsOf(row.id)
+  return {
+    id: row.id,
+    num: row.num,
+    country: row.country,
+    currency: row.currency,
+    expenseType: row.expense_type,
+    date: row.bill_date,
+    desc: row.description,
+    unitPrice: fromMinor(row.unit_price, row.currency),
+    quantity: row.quantity,
+    total: fromMinor(row.total_amount, row.currency),
+    taxAmount: fromMinor(row.tax_amount, row.currency),
+    invoiceNo: row.invoice_no,
+    status: row.status,
+    failReason: row.fail_reason,
+    retryCount: row.retry_count,
+    usedIn: row.list_num || null,
+    listId: row.list_id || null,
+    imageUrl: urls[0] || null,
+    imageUrls: urls,
+    confidence: row.confidence_score,
+    createdAt: row.created_at,
+    merchantName: row.merchant,
+    details: parseJson(row.details),
+    confidenceLevel: row.confidence_doc,
+    confidenceSource: row.confidence_source,
+    confidenceFields: parseJson(row.confidence_fields),
+    reviewStatus: row.review_status,
+    warnings: parseJson(row.warnings),
+    tripId: row.trip_id || null,
+    dupLevel: row.dup_level,
+    dupRefNum: row.dup_ref_num,
+    dupNote: row.dup_note,
+    parentId: row.parent_receipt_id,
+    splitIndex: row.split_index,
+    batchId: row.batch_id,
+    ownerId: row.owner_id,
+  }
+}
+
+// 批量映射：一次查出全部票据的图片，避免 N+1
+export function mapReceipts(rows) {
+  if (!rows.length) return []
+  const ids = rows.map((r) => r.id)
+  const images = db.prepare(`
+    SELECT receipt_id, file_name FROM receipt_images
+    WHERE receipt_id IN (${ids.map(() => '?').join(',')}) ORDER BY seq
+  `).all(...ids)
+  const urlMap = new Map()
+  for (const img of images) {
+    if (!urlMap.has(img.receipt_id)) urlMap.set(img.receipt_id, [])
+    urlMap.get(img.receipt_id).push(`/uploads/${img.file_name}`)
+  }
+  return rows.map((r) => mapReceipt(r, { imageUrls: urlMap.get(r.id) || [] }))
+}
+
+export function countriesOfTrip(tripId) {
+  return db.prepare('SELECT country_code FROM trip_countries WHERE trip_id = ? ORDER BY seq')
+    .all(tripId)
+    .map((r) => r.country_code)
+}
+
+export function mapTrip(row) {
+  const countries = countriesOfTrip(row.id)
+  return {
+    id: row.id,
+    num: row.num,
+    title: row.title,
+    country: countries[0] || null, // 前端沿用单国家字段，取首个
+    countries, // 完整多选国家
+    purpose: row.purpose || '',
+    dateFrom: row.date_from,
+    dateTo: row.date_to,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+// 清单：tripIds/trips 保留旧契约（前端行程筛选依赖）
+export function mapList(row) {
+  const items = db.prepare(`
+    SELECT i.*, r.merchant, r.invoice_no, r.description AS receipt_desc
+    FROM expense_items i
+    JOIN receipts r ON r.id = i.receipt_id
+    WHERE i.list_id = ? ORDER BY i.seq
+  `).all(row.id)
+  const trips = db.prepare(`
+    SELECT t.id, t.num, t.title FROM trips t
+    JOIN list_trips lt ON lt.trip_id = t.id
+    WHERE lt.list_id = ? ORDER BY t.created_at
+  `).all(row.id)
+
+  return {
+    id: row.id,
+    num: row.num,
+    title: row.title,
+    country: row.country,
+    currency: row.currency,
+    status: row.status,
+    createdAt: row.created_at,
+    printedAt: row.printed_at,
+    submittedAt: row.submitted_at,
+    reviewedAt: row.reviewed_at,
+    rate: fromRateInt(row.rate_int),
+    rateSource: row.rate_source,
+    rateRef: fromRateInt(row.rate_ref_int),
+    totalForeign: fromMinor(row.total_foreign, row.currency),
+    totalRmb: rmbFromMinor(row.total_rmb),
+    tripIds: trips.map((t) => t.id),
+    trips: trips.map((t) => ({ id: t.id, num: t.num, title: t.title })),
+    items: items.map((i) => ({
+      receiptId: i.receipt_id,
+      num: i.id,
+      date: i.bill_date,
+      desc: i.description,
+      merchant: i.merchant || '',
+      invoiceNo: i.invoice_no || '',
+      totalPrice: fromMinor(i.total_amount, i.currency),
+      currency: i.currency,
+      rate: fromRateInt(i.rate_int),
+      rmb: rmbFromMinor(i.rmb_amount),
+      remark: i.remark || '',
+    })),
+  }
+}
+
+export function mapBatch(row) {
+  if (!row) return null
+  return {
+    id: row.id,
+    batchNo: row.num,
+    country: row.country,
+    expenseType: row.expense_type,
+    total: row.total_count,
+    done: row.done_count,
+    failed: row.failed_count,
+    status: row.status,
+    createdAt: row.created_at,
+    finishedAt: row.finished_at,
+  }
+}

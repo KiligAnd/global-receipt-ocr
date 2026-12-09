@@ -1,96 +1,458 @@
+// 票据接口：暂存、识别、确认、批量操作、查询、删除
+// 状态机与金额换算都走公共模块，路由只负责校验与组织返回
+
 import express from 'express'
-import { randomUUID } from 'node:crypto'
-import { db, nextNum } from '../db.js'
+import { randomUUID, createHash } from 'node:crypto'
+import { unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { db, insertWithNum, UPLOAD_DIR } from '../db.js'
+import { SEGMENT_LIMIT, BATCH_LIMIT, parseDataUrl, saveImage } from '../ocr-core.js'
+import { toMinor } from '../money.js'
+import { mapReceipt, mapReceipts } from '../mapper.js'
+import { recognizeOne } from '../recognize.js'
+import { enqueue } from '../queue.js'
+import { findDuplicates, applyDupResult } from '../dedup.js'
+import { assertTransition } from '../state.js'
+import { resolveActor, writeAudit, auditFieldChanges } from '../audit.js'
+import { currencyOfCountry } from '../migrate.js'
 
 const router = express.Router()
 
-// JSON列安全解析
-const parseJson = (s) => {
-  if (s == null) return null
-  try { return JSON.parse(s) } catch { return null }
+const now = () => Date.now()
+
+function getRow(id) {
+  return db.prepare('SELECT * FROM receipts WHERE id = ? AND deleted_at IS NULL').get(id)
 }
 
-const mapReceipt = (r) => ({
-  id: r.id,
-  num: r.num,
-  country: r.country,
-  expenseType: r.expense_type,
-  date: r.date,
-  desc: r.description,
-  unitPrice: r.unit_price,
-  total: r.total_price,
-  status: r.status,
-  usedIn: r.used_in,
-  imageUrl: r.image_url,
-  confidence: r.ocr_confidence, // 0-100（confidence_level 三档映射）
-  createdAt: r.created_at,
-  // 识别扩展字段（v2核心要素：商户名/明细/分档/警告）
-  merchantName: r.merchant_name,
-  details: parseJson(r.details),
-  confidenceLevel: r.confidence_level,
-  reviewStatus: r.review_status,
-  warnings: parseJson(r.warnings),
-})
+// 带清单编号的查询行（前端“用于 EL-xxx”依赖该字段）
+function getRowWithList(id) {
+  return db.prepare(`
+    SELECT r.*, l.num AS list_num FROM receipts r
+    LEFT JOIN expense_lists l ON l.id = r.list_id
+    WHERE r.id = ? AND r.deleted_at IS NULL
+  `).get(id)
+}
 
-// 票据列表
-router.get('/', (req, res) => {
-  const rows = db.prepare('SELECT * FROM receipts ORDER BY created_at DESC').all()
-  res.json({ success: true, data: rows.map(mapReceipt) })
-})
-
-// 票据确认入库（M3人工确认，服务端生成编号 BR-108；扩展字段由识别结果透传）
-router.post('/', (req, res) => {
-  const {
-    country, type, date, desc, unitPrice, total, imageUrl,
-    confidenceScore, merchantName, details, confidenceLevel, reviewStatus, warnings,
-  } = req.body || {}
-  if (!country || !type) return res.status(400).json({ success: false, error: '缺少国家或费用类型' })
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return res.status(400).json({ success: false, error: '日期格式无效' })
-  if (!String(desc || '').trim()) return res.status(400).json({ success: false, error: '消费明细不能为空' })
-  const t = Number(total)
-  if (!Number.isFinite(t) || t <= 0) return res.status(400).json({ success: false, error: '总价必须大于0' })
-
-  // 数值/JSON字段规整（null=未识别或不存在，保持null入库，禁止默认填0）
-  const num0 = (v) => {
-    if (v == null || v === '') return null
-    const n = Number(v)
-    return Number.isFinite(n) ? n : null
-  }
-  const str0 = (v) => (v == null || v === '' ? null : String(v))
-  const json0 = (v) => {
-    if (v == null) return null
-    if (typeof v === 'string') return v
-    try { return JSON.stringify(v) } catch { return null }
-  }
-
-  const insert = db.prepare(`
-    INSERT INTO receipts (id, num, country, expense_type, date, description, unit_price, total_price, status, used_in, image_url, ocr_confidence,
-      merchant_name, details, confidence_level, review_status, warnings, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+// 图片落盘并登记：sha256 服务端算，phash 由前端解码后随请求带上
+function stageImages(receiptId, images, phashes) {
+  const ins = db.prepare(`
+    INSERT INTO receipt_images (id, receipt_id, seq, file_name, mime, size_bytes, width, height, sha256, phash, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
   `)
+  images.forEach((dataUrl, i) => {
+    const { mime, buf } = parseDataUrl(dataUrl)
+    const saved = saveImage(buf, mime)
+    const sha256 = createHash('sha256').update(buf).digest('hex')
+    const phash = phashes && phashes[i] ? String(phashes[i]) : null
+    ins.run(randomUUID(), receiptId, i, saved.filename, mime, buf.length, sha256, phash, now())
+  })
+}
 
-  // 唯一索引兜底 + 重试，避免并发重号
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const num = nextNum('RC', 'receipts')
-    try {
-      const id = randomUUID()
-      insert.run(
-        id, num, country, type, date, String(desc).trim(),
-        num0(unitPrice), t, imageUrl || null, num0(confidenceScore),
-        str0(merchantName), json0(details), str0(confidenceLevel), str0(reviewStatus),
-        json0(warnings),
-        Date.now(),
-      )
-      const row = db.prepare('SELECT * FROM receipts WHERE id = ?').get(id)
-      return res.json({ success: true, data: mapReceipt(row) })
-    } catch (e) {
-      if (!String(e.message || '').includes('UNIQUE')) {
-        console.error('[receipts] 入库失败:', e)
-        return res.status(500).json({ success: false, error: '票据入库失败' })
-      }
+// ===== 列表 =====
+router.get('/', (req, res) => {
+  const { view, keyword, tripId, country, dateFrom, dateTo, types, minTotal, maxTotal } = req.query
+  const conditions = ['r.deleted_at IS NULL']
+  const args = []
+
+  if (view && view !== 'all') {
+    if (view === 'unassigned') {
+      conditions.push('r.trip_id IS NULL')
+    } else {
+      conditions.push('r.status = ?')
+      args.push(view)
     }
   }
-  res.status(500).json({ success: false, error: '编号生成冲突，请重试' })
+  if (tripId && tripId !== 'all') {
+    conditions.push('r.trip_id = ?')
+    args.push(tripId)
+  }
+  if (country) {
+    conditions.push('r.country = ?')
+    args.push(String(country).toUpperCase())
+  }
+  if (dateFrom) {
+    conditions.push('r.bill_date >= ?')
+    args.push(dateFrom)
+  }
+  if (dateTo) {
+    conditions.push('r.bill_date <= ?')
+    args.push(dateTo)
+  }
+  if (types) {
+    const list = String(types).split(',').map((t) => t.trim()).filter(Boolean)
+    if (list.length) {
+      conditions.push(`r.expense_type IN (${list.map(() => '?').join(',')})`)
+      args.push(...list)
+    }
+  }
+  if (keyword) {
+    conditions.push('(r.description LIKE ? OR r.merchant LIKE ? OR r.invoice_no = ? OR r.num = ?)')
+    const like = `%${keyword}%`
+    args.push(like, like, keyword, keyword)
+  }
+  if (minTotal) {
+    conditions.push('r.total_amount >= ?')
+    args.push(Number(minTotal))
+  }
+  if (maxTotal) {
+    conditions.push('r.total_amount <= ?')
+    args.push(Number(maxTotal))
+  }
+
+  const rows = db.prepare(`
+    SELECT r.*, l.num AS list_num FROM receipts r
+    LEFT JOIN expense_lists l ON l.id = r.list_id
+    WHERE ${conditions.join(' AND ')}
+    ORDER BY r.created_at DESC
+  `).all(...args)
+
+  res.json({ success: true, data: mapReceipts(rows) })
+})
+
+// ===== 详情 =====
+router.get('/:id', (req, res) => {
+  const row = getRowWithList(req.params.id)
+  if (!row) return res.status(404).json({ success: false, error: '票据不存在' })
+  res.json({ success: true, data: mapReceipt(row) })
+})
+
+// ===== 暂存入库（上传即入库）=====
+// each=true：每张图一张票（批量）；each=false：多段拼接成一张票（单票长图）
+// 返回 queued 票据，前端随后逐张调 /:id/recognize
+router.post('/stage', (req, res) => {
+  const { images, country, type, each, phashes } = req.body || {}
+  if (!Array.isArray(images) || !images.length) {
+    return res.status(400).json({ success: false, error: '缺少票据图片' })
+  }
+  if (!country) return res.status(400).json({ success: false, error: '缺少出差国家' })
+
+  const limit = each ? BATCH_LIMIT : SEGMENT_LIMIT
+  if (images.length > limit) {
+    return res.status(400).json({ success: false, error: `图片超出上限：共${images.length}张，最多${limit}张` })
+  }
+
+  const actor = resolveActor(db, req)
+  const currency = currencyOfCountry(country)
+  const groups = each ? images.map((img, i) => ({ images: [img], phash: phashes?.[i] })) : { images, phash: null }
+  const list = Array.isArray(groups) ? groups : [groups]
+
+  const created = []
+  try {
+    for (const group of list) {
+      const id = randomUUID()
+      const row = insertWithNum('RC', 'receipts', (num) => {
+        db.prepare(`
+          INSERT INTO receipts (id, num, owner_id, country, currency, expense_type, status, description, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, 'queued', '待识别', ?, ?)
+        `).run(id, num, actor.id, String(country).toUpperCase(), currency, type, now(), now())
+        return db.prepare('SELECT * FROM receipts WHERE id = ?').get(id)
+      })
+      const phashesArr = group.phash ? [group.phash] : null
+      stageImages(id, group.images, phashesArr)
+      created.push(mapReceipt(row))
+    }
+    res.json({ success: true, data: { receipts: created } })
+  } catch (e) {
+    console.error('[receipts] 暂存失败:', e)
+    res.status(e.status || 500).json({ success: false, error: e.message || '票据暂存失败' })
+  }
+})
+
+// ===== 识别单张 =====
+// 返回结构保持旧契约（直接给票据对象），拆出来的子票放在 splits 里
+router.post('/:id/recognize', async (req, res) => {
+  try {
+    const result = await recognizeOne(req.params.id, { token: req.header('authorization') })
+    res.json({ success: true, data: { ...result.receipt, splits: result.splits } })
+  } catch (e) {
+    res.status(e.status || 502).json({ success: false, error: e.message || '识别失败' })
+  }
+})
+
+// 识别失败后手工重试：重置计数，立即入队
+router.post('/:id/retry', (req, res) => {
+  const row = getRow(req.params.id)
+  if (!row) return res.status(404).json({ success: false, error: '票据不存在' })
+  if (row.status !== 'failed') return res.status(409).json({ success: false, error: '仅识别失败的票据可重试' })
+
+  db.prepare(`
+    UPDATE receipts SET status = 'queued', retry_count = 0, next_retry_at = ?, fail_reason = NULL, updated_at = ?
+    WHERE id = ?
+  `).run(now(), now(), row.id)
+  enqueue(row.id, req.header('authorization'))
+  res.json({ success: true, data: mapReceipt(getRowWithList(row.id)) })
+})
+
+// ===== 确认（含查重与留痕）=====
+// 单张与批量共用；返回 { ok, receipt } 或抛错
+function confirmOne(id, payload, actor) {
+  const row = getRow(id)
+  if (!row) {
+    const err = new Error('票据不存在')
+    err.status = 404
+    throw err
+  }
+  assertTransition('receipt', row.status, 'confirmed')
+
+  const currency = payload.currency ? String(payload.currency).toUpperCase() : row.currency
+  const currencyRow = db.prepare('SELECT 1 FROM currencies WHERE code = ?').get(currency)
+  if (!currencyRow) {
+    const err = new Error('币种无效')
+    err.status = 400
+    throw err
+  }
+
+  const billDate = String(payload.date || '')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(billDate)) {
+    const err = new Error('日期格式无效')
+    err.status = 400
+    throw err
+  }
+  const description = String(payload.desc || '').trim()
+  if (!description) {
+    const err = new Error('消费明细不能为空')
+    err.status = 400
+    throw err
+  }
+  const totalMinor = toMinor(payload.total, currency)
+  if (totalMinor == null || totalMinor <= 0) {
+    const err = new Error('总价必须大于0')
+    err.status = 400
+    throw err
+  }
+
+  const next = {
+    currency,
+    bill_date: billDate,
+    merchant: payload.merchantName ? String(payload.merchantName) : null,
+    description,
+    unit_price: toMinor(payload.unitPrice, currency),
+    quantity: payload.quantity == null || payload.quantity === '' ? null : Number(payload.quantity),
+    total_amount: totalMinor,
+    tax_amount: toMinor(payload.taxAmount, currency),
+    invoice_no: payload.invoiceNo ? String(payload.invoiceNo).replace(/\s+/g, '') : null,
+    details: Array.isArray(payload.details) && payload.details.length ? JSON.stringify(payload.details) : null,
+    confidence_doc: payload.confidenceLevel || row.confidence_doc,
+    confidence_score: payload.confidenceScore == null ? row.confidence_score : Number(payload.confidenceScore),
+    review_status: payload.reviewStatus || row.review_status,
+    warnings: Array.isArray(payload.warnings) && payload.warnings.length ? JSON.stringify(payload.warnings) : row.warnings,
+  }
+
+  // 查重：L1/L2 图片级阻断不给强制保存出口；L3 要素级可填说明强制保存
+  const dup = findDuplicates(db, {
+    receipt: { ...row, ...next, id: row.id, total_amount: totalMinor, bill_date: billDate },
+    ownerId: actor.role === 'finance' ? null : row.owner_id,
+  })
+  if (dup.level === 'block') {
+    const softLayer = dup.layer === 'L3'
+    const allowForce = softLayer && payload.force === true && String(payload.note || '').trim()
+    if (!allowForce) {
+      const err = new Error(dup.hits[0]?.reason === 'same_file'
+        ? '同一张图片已录入过（重复票据）'
+        : '发现疑似重复票据，请核对')
+      err.status = 409
+      err.code = 'DUPLICATE_BLOCK'
+      err.duplicates = { layer: dup.layer, forceable: softLayer, hits: dup.hits }
+      throw err
+    }
+    applyDupResult(db, row.id, { level: 'block', hits: dup.hits }, String(payload.note).trim())
+  } else if (dup.level === 'warn') {
+    applyDupResult(db, row.id, dup, '警告：同商户同日同额，已确认保存')
+  } else {
+    applyDupResult(db, row.id, { level: null, hits: [] }, null)
+  }
+
+  // 写库（事务：票据状态 + 留痕一起提交）
+  db.transaction(() => {
+    db.prepare(`
+      UPDATE receipts SET
+        status = 'confirmed', currency = ?, bill_date = ?, merchant = ?, description = ?,
+        unit_price = ?, quantity = ?, total_amount = ?, tax_amount = ?, invoice_no = ?, details = ?,
+        confidence_doc = ?, confidence_score = ?, review_status = ?, warnings = ?,
+        confirmed_at = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      next.currency, next.bill_date, next.merchant, next.description,
+      next.unit_price, next.quantity, next.total_amount, next.tax_amount, next.invoice_no, next.details,
+      next.confidence_doc, next.confidence_score, next.review_status, next.warnings,
+      now(), now(), row.id,
+    )
+
+    // 字段级留痕：只记录真正变化的字段
+    auditFieldChanges(db, {
+      actorId: actor.id,
+      entity: 'receipt',
+      entityId: row.id,
+      entityNum: row.num,
+      action: 'confirm',
+      before: {
+        bill_date: row.bill_date,
+        merchant: row.merchant,
+        description: row.description,
+        unit_price: row.unit_price,
+        total_amount: row.total_amount,
+        tax_amount: row.tax_amount,
+        invoice_no: row.invoice_no,
+        currency: row.currency,
+      },
+      after: {
+        bill_date: next.bill_date,
+        merchant: next.merchant,
+        description: next.description,
+        unit_price: next.unit_price,
+        total_amount: next.total_amount,
+        tax_amount: next.tax_amount,
+        invoice_no: next.invoice_no,
+        currency: next.currency,
+      },
+      sources: payload.fieldSources || {},
+    })
+  })()
+
+  return mapReceipt(getRowWithList(row.id))
+}
+
+router.put('/:id/confirm', (req, res) => {
+  const actor = resolveActor(db, req)
+  try {
+    const receipt = confirmOne(req.params.id, req.body || {}, actor)
+    res.json({ success: true, data: receipt })
+  } catch (e) {
+    const body = { success: false, error: e.message || '确认失败' }
+    if (e.code) body.code = e.code
+    if (e.duplicates) body.data = e.duplicates
+    res.status(e.status || 500).json(body)
+  }
+})
+
+// 批量确认：逐张独立事务，一张失败不影响其余（BR-117）
+router.post('/batch-confirm', (req, res) => {
+  const { ids } = req.body || {}
+  if (!Array.isArray(ids) || !ids.length) {
+    return res.status(400).json({ success: false, error: '未选择票据' })
+  }
+  const actor = resolveActor(db, req)
+  const ok = []
+  const failed = []
+  for (const id of ids) {
+    try {
+      ok.push(confirmOne(id, { ...(req.body || {}), id: undefined }, actor))
+    } catch (e) {
+      const row = getRow(id)
+      failed.push({ id, num: row?.num || id, reason: e.message || '确认失败' })
+    }
+  }
+  res.json({ success: true, data: { ok, failed } })
+})
+
+// 批量调整费用类型
+router.post('/batch-expense-type', (req, res) => {
+  const { ids, expenseType } = req.body || {}
+  if (!Array.isArray(ids) || !ids.length) {
+    return res.status(400).json({ success: false, error: '未选择票据' })
+  }
+  const valid = ['lodging', 'meal', 'transport', 'material', 'communication', 'living', 'other']
+  if (!valid.includes(expenseType)) {
+    return res.status(400).json({ success: false, error: '费用类型无效' })
+  }
+  const actor = resolveActor(db, req)
+  let updated = 0
+  const skipped = []
+  for (const id of ids) {
+    const row = getRow(id)
+    if (!row) continue
+    // 已入清单或已使用的票据不允许改类型，避免清单快照与票据不一致
+    if (row.status === 'used' || row.list_id) {
+      skipped.push(row.num)
+      continue
+    }
+    db.transaction(() => {
+      db.prepare('UPDATE receipts SET expense_type = ?, updated_at = ? WHERE id = ?')
+        .run(expenseType, now(), id)
+      writeAudit(db, {
+        actorId: actor.id,
+        entity: 'receipt',
+        entityId: id,
+        entityNum: row.num,
+        action: 'update',
+        field: 'expense_type',
+        before: row.expense_type,
+        after: expenseType,
+        source: 'manual_edit',
+      })
+    })()
+    updated++
+  }
+  res.json({ success: true, data: { updated, skipped } })
+})
+
+// 删除单张：软删，图片按引用计数清理
+// 同一张图可能被拆分出的多张票共享，只有最后一个引用删除时才删文件
+router.delete('/:id', (req, res) => {
+  const row = getRow(req.params.id)
+  if (!row) return res.status(404).json({ success: false, error: '票据不存在' })
+  if (row.status === 'used') return res.status(409).json({ success: false, error: '已使用票据不可删除' })
+  if (row.list_id) return res.status(409).json({ success: false, error: '票据已加入费用清单，不可删除' })
+
+  const actor = resolveActor(db, req)
+  db.transaction(() => {
+    db.prepare('UPDATE receipts SET deleted_at = ?, updated_at = ? WHERE id = ?').run(now(), now(), row.id)
+    writeAudit(db, {
+      actorId: actor.id,
+      entity: 'receipt',
+      entityId: row.id,
+      entityNum: row.num,
+      action: 'delete',
+      source: 'manual_edit',
+    })
+    // 清理无人引用的图片文件
+    const images = db.prepare('SELECT file_name FROM receipt_images WHERE receipt_id = ?').all(row.id)
+    for (const img of images) {
+      const refs = db.prepare(`
+        SELECT COUNT(*) AS c FROM receipt_images ri
+        JOIN receipts r ON r.id = ri.receipt_id
+        WHERE ri.file_name = ? AND r.deleted_at IS NULL
+      `).get(img.file_name).c
+      if (refs <= 1) {
+        try { unlinkSync(join(UPLOAD_DIR, img.file_name)) } catch { /* 文件已不存在 */ }
+      }
+    }
+  })()
+  res.json({ success: true, data: null })
+})
+
+// 批量删除：逐张校验，跳过已使用/已入清单
+router.delete('/', (req, res) => {
+  const { ids } = req.body || {}
+  if (!Array.isArray(ids) || !ids.length) {
+    return res.status(400).json({ success: false, error: '缺少要删除的票据' })
+  }
+  const actor = resolveActor(db, req)
+  let deleted = 0
+  let skipped = 0
+  for (const id of ids) {
+    const row = getRow(id)
+    if (!row || row.status === 'used' || row.list_id) {
+      skipped++
+      continue
+    }
+    db.prepare('UPDATE receipts SET deleted_at = ?, updated_at = ? WHERE id = ?').run(now(), now(), id)
+    writeAudit(db, { actorId: actor.id, entity: 'receipt', entityId: id, entityNum: row.num, action: 'delete' })
+    deleted++
+  }
+  res.json({ success: true, data: { deleted, skipped } })
+})
+
+// 查重预览：确认页在保存前可以先看一眼命中了哪张旧票
+router.get('/:id/duplicates', (req, res) => {
+  const row = getRow(req.params.id)
+  if (!row) return res.status(404).json({ success: false, error: '票据不存在' })
+  const actor = resolveActor(db, req)
+  const result = findDuplicates(db, {
+    receipt: row,
+    ownerId: actor.role === 'finance' ? null : row.owner_id,
+  })
+  res.json({ success: true, data: { level: result.level, layer: result.layer, hits: result.hits } })
 })
 
 export default router

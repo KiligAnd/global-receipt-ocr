@@ -1,0 +1,369 @@
+// 数据库表结构（v2）
+// 冻结期结束后的正式模型：金额整数化、批次/图片/识别记录独立成表、留痕与审核落库
+// 设计要点见方案：
+//   1) 金额一律存最小货币单位整数，汇率存 ×1e6 整数
+//   2) 图片独立成 receipt_images 表，指纹可索引，支持多段拼接与多票共享原图
+//   3) 每次识别尝试写 ocr_runs，保留原始响应用于错误归因与评测
+//   4) 审核意见独立成 review_opinions，可统计哪类规则从不触发
+
+export const SCHEMA_SQL = `
+-- ===== 基础主数据 =====
+CREATE TABLE IF NOT EXISTS users (
+  id         TEXT PRIMARY KEY,
+  email      TEXT NOT NULL UNIQUE,
+  name       TEXT NOT NULL,
+  role       TEXT NOT NULL CHECK (role IN ('staff','finance','admin')),
+  status     TEXT NOT NULL DEFAULT 'active',
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS currencies (
+  code     TEXT PRIMARY KEY,
+  exponent INTEGER NOT NULL,
+  symbol   TEXT NOT NULL,
+  name     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rates (
+  id             TEXT PRIMARY KEY,
+  currency       TEXT NOT NULL REFERENCES currencies(code),
+  rate_int       INTEGER NOT NULL,
+  effective_date TEXT NOT NULL,
+  source         TEXT NOT NULL,
+  updated_by     TEXT,
+  created_at     INTEGER NOT NULL,
+  UNIQUE (currency, effective_date, source)
+);
+
+CREATE TABLE IF NOT EXISTS expense_standards (
+  id             TEXT PRIMARY KEY,
+  country        TEXT NOT NULL,
+  expense_type   TEXT NOT NULL,
+  currency       TEXT NOT NULL,
+  limit_amount   INTEGER NOT NULL,
+  period         TEXT NOT NULL CHECK (period IN ('per_item','per_day','per_trip')),
+  effective_from TEXT NOT NULL,
+  effective_to   TEXT,
+  note           TEXT
+);
+
+-- ===== 采集与识别 =====
+CREATE TABLE IF NOT EXISTS batches (
+  id           TEXT PRIMARY KEY,
+  num          TEXT NOT NULL UNIQUE,
+  owner_id     TEXT NOT NULL REFERENCES users(id),
+  country      TEXT NOT NULL,
+  expense_type TEXT NOT NULL,
+  total_count  INTEGER NOT NULL,
+  done_count   INTEGER NOT NULL DEFAULT 0,
+  failed_count INTEGER NOT NULL DEFAULT 0,
+  status       TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running','finished','aborted')),
+  created_at   INTEGER NOT NULL,
+  finished_at  INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS trips (
+  id         TEXT PRIMARY KEY,
+  num        TEXT NOT NULL UNIQUE,
+  owner_id   TEXT NOT NULL REFERENCES users(id),
+  title      TEXT NOT NULL,
+  purpose    TEXT,
+  date_from  TEXT NOT NULL,
+  date_to    TEXT NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','grouped','pushed','archived')),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  CHECK (date_from <= date_to)
+);
+
+CREATE TABLE IF NOT EXISTS trip_countries (
+  trip_id      TEXT NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+  country_code TEXT NOT NULL,
+  seq          INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (trip_id, country_code)
+);
+
+CREATE TABLE IF NOT EXISTS expense_lists (
+  id            TEXT PRIMARY KEY,
+  num           TEXT NOT NULL UNIQUE,
+  owner_id      TEXT NOT NULL REFERENCES users(id),
+  title         TEXT NOT NULL,
+  country       TEXT,
+  currency      TEXT NOT NULL REFERENCES currencies(code),
+  rate_int      INTEGER NOT NULL,
+  rate_source   TEXT NOT NULL DEFAULT 'manual' CHECK (rate_source IN ('manual','reference','service')),
+  rate_date     TEXT,
+  rate_ref_int  INTEGER,
+  status        TEXT NOT NULL DEFAULT 'draft'
+                CHECK (status IN ('draft','pending_review','approved','rejected','pushing','pushed')),
+  total_foreign INTEGER NOT NULL DEFAULT 0,
+  total_rmb     INTEGER NOT NULL DEFAULT 0,
+  submitted_at  INTEGER,
+  reviewed_at   INTEGER,
+  reviewer_id   TEXT REFERENCES users(id),
+  printed_at    INTEGER,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  deleted_at    INTEGER
+);
+
+-- country 仅用于列表展示（主国家），币种以 currency 为准
+CREATE TABLE IF NOT EXISTS receipts (
+  id                TEXT PRIMARY KEY,
+  num               TEXT NOT NULL UNIQUE,
+  owner_id          TEXT NOT NULL REFERENCES users(id),
+  batch_id          TEXT REFERENCES batches(id),
+  trip_id           TEXT REFERENCES trips(id) ON DELETE SET NULL,
+  list_id           TEXT REFERENCES expense_lists(id) ON DELETE SET NULL,
+
+  country           TEXT NOT NULL,
+  currency          TEXT NOT NULL REFERENCES currencies(code),
+  expense_type      TEXT NOT NULL,
+
+  bill_date         TEXT,
+  merchant          TEXT,
+  description       TEXT NOT NULL DEFAULT '',
+  unit_price        INTEGER,
+  quantity          REAL,
+  total_amount      INTEGER,
+  tax_amount        INTEGER,
+  invoice_no        TEXT,
+
+  status            TEXT NOT NULL DEFAULT 'queued'
+                    CHECK (status IN ('queued','recognizing','pending','confirmed','used','failed')),
+  fail_reason       TEXT,
+  retry_count       INTEGER NOT NULL DEFAULT 0,
+  next_retry_at     INTEGER,
+
+  confidence_doc    TEXT CHECK (confidence_doc IN ('high','medium','low')),
+  confidence_score  INTEGER,
+  confidence_source TEXT CHECK (confidence_source IN ('field','document')),
+  confidence_fields TEXT,
+  review_status     TEXT,
+  warnings          TEXT,
+  details           TEXT,
+
+  dup_level         TEXT CHECK (dup_level IN ('block','warn')),
+  dup_ref_num       TEXT,
+  dup_note          TEXT,
+
+  parent_receipt_id TEXT REFERENCES receipts(id) ON DELETE CASCADE,
+  split_index       INTEGER,
+
+  recognized_at     INTEGER,
+  confirmed_at      INTEGER,
+  used_at           INTEGER,
+  created_at        INTEGER NOT NULL,
+  updated_at        INTEGER NOT NULL,
+  deleted_at        INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS receipt_images (
+  id         TEXT PRIMARY KEY,
+  receipt_id TEXT NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
+  seq        INTEGER NOT NULL,
+  file_name  TEXT NOT NULL,
+  mime       TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  width      INTEGER,
+  height     INTEGER,
+  sha256     TEXT NOT NULL,
+  phash      TEXT,
+  created_at INTEGER NOT NULL,
+  UNIQUE (receipt_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS ocr_runs (
+  id           TEXT PRIMARY KEY,
+  receipt_id   TEXT NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
+  attempt      INTEGER NOT NULL,
+  engine       TEXT NOT NULL DEFAULT 'extract-v2',
+  status       TEXT NOT NULL CHECK (status IN ('success','failed')),
+  error_code   TEXT,
+  error_msg    TEXT,
+  duration_ms  INTEGER,
+  request_meta TEXT,
+  response_raw TEXT,
+  created_at   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS list_trips (
+  list_id TEXT NOT NULL REFERENCES expense_lists(id) ON DELETE CASCADE,
+  trip_id TEXT NOT NULL REFERENCES trips(id),
+  PRIMARY KEY (list_id, trip_id)
+);
+
+CREATE TABLE IF NOT EXISTS expense_items (
+  id           TEXT PRIMARY KEY,
+  list_id      TEXT NOT NULL REFERENCES expense_lists(id) ON DELETE CASCADE,
+  receipt_id   TEXT NOT NULL REFERENCES receipts(id),
+  seq          INTEGER NOT NULL,
+  bill_date    TEXT,
+  description  TEXT,
+  unit_price   INTEGER,
+  quantity     REAL,
+  total_amount INTEGER NOT NULL,
+  currency     TEXT NOT NULL,
+  rate_int     INTEGER NOT NULL,
+  rmb_amount   INTEGER NOT NULL,
+  remark       TEXT,
+  UNIQUE (list_id, receipt_id)
+);
+
+-- ===== 质量与风控 =====
+CREATE TABLE IF NOT EXISTS audit_log (
+  id         TEXT PRIMARY KEY,
+  ts         INTEGER NOT NULL,
+  actor_id   TEXT,
+  entity     TEXT NOT NULL CHECK (entity IN ('receipt','list','trip','batch','review')),
+  entity_id  TEXT NOT NULL,
+  entity_num TEXT,
+  action     TEXT NOT NULL,
+  field      TEXT,
+  before     TEXT,
+  after      TEXT,
+  source     TEXT,
+  extra      TEXT,
+  request_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS reviews (
+  id               TEXT PRIMARY KEY,
+  list_id          TEXT NOT NULL REFERENCES expense_lists(id) ON DELETE CASCADE,
+  round            INTEGER NOT NULL,
+  reviewer_id      TEXT NOT NULL REFERENCES users(id),
+  decision         TEXT NOT NULL CHECK (decision IN ('approved','rejected')),
+  opinion_snapshot TEXT,
+  reject_code      TEXT,
+  reject_note      TEXT,
+  created_at       INTEGER NOT NULL,
+  UNIQUE (list_id, round)
+);
+
+CREATE TABLE IF NOT EXISTS review_opinions (
+  id         TEXT PRIMARY KEY,
+  list_id    TEXT NOT NULL REFERENCES expense_lists(id) ON DELETE CASCADE,
+  round      INTEGER NOT NULL,
+  receipt_id TEXT REFERENCES receipts(id),
+  type       TEXT NOT NULL,
+  level      TEXT NOT NULL CHECK (level IN ('block','warn')),
+  title      TEXT NOT NULL,
+  detail     TEXT,
+  evidence   TEXT,
+  field_name TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS list_checks (
+  id          TEXT PRIMARY KEY,
+  list_id     TEXT NOT NULL REFERENCES expense_lists(id) ON DELETE CASCADE,
+  result      TEXT NOT NULL,
+  block_count INTEGER NOT NULL,
+  warn_count  INTEGER NOT NULL,
+  created_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS exports (
+  id            TEXT PRIMARY KEY,
+  list_id       TEXT NOT NULL REFERENCES expense_lists(id) ON DELETE CASCADE,
+  version       INTEGER NOT NULL,
+  format        TEXT NOT NULL,
+  file_name     TEXT NOT NULL,
+  item_count    INTEGER NOT NULL,
+  total_foreign INTEGER NOT NULL,
+  total_rmb     INTEGER NOT NULL,
+  exported_by   TEXT REFERENCES users(id),
+  created_at    INTEGER NOT NULL,
+  UNIQUE (list_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS reject_reasons (
+  code   TEXT PRIMARY KEY,
+  name   TEXT NOT NULL,
+  sort   INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1
+);
+
+-- ===== 工程表 =====
+CREATE TABLE IF NOT EXISTS idempotency (
+  key        TEXT PRIMARY KEY,
+  scope      TEXT NOT NULL,
+  response   TEXT,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version    INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL,
+  applied_at INTEGER NOT NULL
+);
+
+-- ===== 索引 =====
+CREATE INDEX IF NOT EXISTS idx_receipts_owner_status ON receipts(owner_id, status);
+CREATE INDEX IF NOT EXISTS idx_receipts_trip         ON receipts(trip_id);
+CREATE INDEX IF NOT EXISTS idx_receipts_batch        ON receipts(batch_id);
+CREATE INDEX IF NOT EXISTS idx_receipts_list         ON receipts(list_id);
+CREATE INDEX IF NOT EXISTS idx_receipts_dup          ON receipts(bill_date, total_amount, country);
+CREATE INDEX IF NOT EXISTS idx_receipts_invoice      ON receipts(invoice_no);
+CREATE INDEX IF NOT EXISTS idx_receipts_merchant     ON receipts(merchant);
+CREATE INDEX IF NOT EXISTS idx_receipts_retry        ON receipts(status, next_retry_at);
+CREATE INDEX IF NOT EXISTS idx_images_sha            ON receipt_images(sha256);
+CREATE INDEX IF NOT EXISTS idx_images_receipt        ON receipt_images(receipt_id, seq);
+CREATE INDEX IF NOT EXISTS idx_items_list            ON expense_items(list_id);
+CREATE INDEX IF NOT EXISTS idx_items_receipt         ON expense_items(receipt_id);
+CREATE INDEX IF NOT EXISTS idx_audit_entity          ON audit_log(entity, entity_id, ts);
+CREATE INDEX IF NOT EXISTS idx_opinions_list         ON review_opinions(list_id, round);
+CREATE INDEX IF NOT EXISTS idx_rates_lookup          ON rates(currency, effective_date DESC);
+CREATE INDEX IF NOT EXISTS idx_ocr_receipt           ON ocr_runs(receipt_id, created_at);
+`
+
+// 币种主数据：含小数位与展示符号。新增国家时在这里补一行即可
+export const CURRENCY_SEED = [
+  ['CNY', 2, '¥', '人民币'],
+  ['USD', 2, '$', '美元'],
+  ['EUR', 2, '€', '欧元'],
+  ['JPY', 0, '¥', '日元'],
+  ['GBP', 2, '£', '英镑'],
+  ['PHP', 2, '₱', '菲律宾比索'],
+  ['TRY', 2, '₺', '土耳其里拉'],
+  ['IDR', 0, 'Rp', '印尼盾'],
+  ['THB', 2, '฿', '泰铢'],
+  ['VND', 0, '₫', '越南盾'],
+  ['KRW', 0, '₩', '韩元'],
+  ['SGD', 2, 'S$', '新加坡元'],
+  ['MYR', 2, 'RM', '马来西亚林吉特'],
+  ['AED', 2, 'د.إ', '阿联酋迪拉姆'],
+  ['SAR', 2, '﷼', '沙特里亚尔'],
+  ['RUB', 2, '₽', '俄罗斯卢布'],
+  ['INR', 2, '₹', '印度卢比'],
+  ['AUD', 2, 'A$', '澳元'],
+  ['CAD', 2, 'C$', '加元'],
+  ['CHF', 2, 'CHF', '瑞士法郎'],
+  ['HKD', 2, 'HK$', '港币'],
+  ['TWD', 2, 'NT$', '新台币'],
+  ['MXN', 2, '$', '墨西哥比索'],
+  ['BRL', 2, 'R$', '巴西雷亚尔'],
+  ['ZAR', 2, 'R', '南非兰特'],
+]
+
+// 驳回原因：财务可在配置层调整，入库后审核统计才有意义
+export const REJECT_REASON_SEED = [
+  ['amount_error', '金额有误', 10],
+  ['duplicate', '重复票据', 20],
+  ['missing_attachment', '缺附件', 30],
+  ['wrong_type', '费用类型错误', 40],
+  ['rate_abnormal', '汇率异常', 50],
+  ['other', '其他', 90],
+]
+
+// 建表 + 写入主数据（幂等，可重复执行）
+export function createSchema(db) {
+  db.exec(SCHEMA_SQL)
+
+  const insCurrency = db.prepare('INSERT OR IGNORE INTO currencies (code, exponent, symbol, name) VALUES (?, ?, ?, ?)')
+  for (const row of CURRENCY_SEED) insCurrency.run(...row)
+
+  const insReason = db.prepare('INSERT OR IGNORE INTO reject_reasons (code, name, sort) VALUES (?, ?, ?)')
+  for (const row of REJECT_REASON_SEED) insReason.run(...row)
+}

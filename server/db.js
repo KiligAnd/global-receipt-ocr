@@ -1,81 +1,23 @@
+// 数据库连接、迁移入口与编号生成
 import Database from 'better-sqlite3'
 import { mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { migrateIfNeeded } from './migrate.js'
 import { seedIfEmpty } from './seed.js'
 
-const DATA_DIR = resolve(process.cwd(), 'data')
+export const DATA_DIR = resolve(process.cwd(), 'data')
+export const UPLOAD_DIR = resolve(process.cwd(), 'uploads')
+export const EXPORT_DIR = resolve(DATA_DIR, 'exports')
+
 mkdirSync(DATA_DIR, { recursive: true })
+mkdirSync(UPLOAD_DIR, { recursive: true })
+mkdirSync(EXPORT_DIR, { recursive: true })
 
 export const db = new Database(resolve(DATA_DIR, 'app.db'))
 db.pragma('journal_mode = WAL')
 db.pragma('foreign_keys = ON')
 
-// 表结构对齐PRD数据模型（demo裁剪版：不含用户/审核，移动端范围）
-// ocr_confidence：0-100（对齐8080接口confidence_score）；扩展列存识别明细/审核状态
-db.exec(`
-CREATE TABLE IF NOT EXISTS receipts (
-  id             TEXT PRIMARY KEY,
-  num            TEXT NOT NULL UNIQUE,
-  country        TEXT NOT NULL,
-  expense_type   TEXT NOT NULL,
-  date           TEXT NOT NULL,
-  description    TEXT NOT NULL,
-  unit_price     REAL,
-  total_price    REAL NOT NULL,
-  status         TEXT NOT NULL DEFAULT 'confirmed',
-  used_in        TEXT,
-  image_url      TEXT,
-  ocr_confidence REAL,
-  merchant_name  TEXT,
-  invoice_no     TEXT,
-  tax_amount     REAL,
-  total_quantity REAL,
-  details        TEXT,
-  type_specific  TEXT,
-  confidence_level TEXT,
-  review_status  TEXT,
-  warnings       TEXT,
-  abnormal_note  TEXT,
-  created_at     INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS expense_lists (
-  id          TEXT PRIMARY KEY,
-  num         TEXT NOT NULL UNIQUE,
-  title       TEXT NOT NULL,
-  country     TEXT NOT NULL,
-  status      TEXT NOT NULL DEFAULT 'draft',
-  created_at  INTEGER NOT NULL,
-  printed_at  INTEGER
-);
-
-CREATE TABLE IF NOT EXISTS expense_items (
-  id          TEXT PRIMARY KEY,
-  list_id     TEXT NOT NULL REFERENCES expense_lists(id),
-  receipt_id  TEXT REFERENCES receipts(id),
-  date        TEXT,
-  description TEXT,
-  total_price REAL,
-  receipt_num TEXT,
-  exchange_rate REAL,
-  rmb_amount  REAL,
-  remark      TEXT
-);
-
-CREATE INDEX IF NOT EXISTS idx_items_list   ON expense_items(list_id);
-CREATE INDEX IF NOT EXISTS idx_receipts_num ON receipts(num);
-`)
-
-// 旧库兼容：增量补列（已有data/app.db升级，列存在时忽略报错）
-for (const [col, type] of [
-  ['merchant_name', 'TEXT'], ['invoice_no', 'TEXT'], ['tax_amount', 'REAL'],
-  ['total_quantity', 'REAL'], ['details', 'TEXT'], ['type_specific', 'TEXT'],
-  ['confidence_level', 'TEXT'], ['review_status', 'TEXT'], ['warnings', 'TEXT'], ['abnormal_note', 'TEXT'],
-]) {
-  try { db.exec(`ALTER TABLE receipts ADD COLUMN ${col} ${type}`) } catch { /* 列已存在 */ }
-}
-
-// 编号生成：RC-YYYYMMDD-XXX / EL-YYYYMMDD-XXX（BR-108/BR-208，服务端生成保证并发安全）
+// 编号：RC-YYYYMMDD-XXX / EL- / TR- / BT-，按当天流水递增
 export function nextNum(prefix, table) {
   const d = new Date()
   const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`
@@ -86,6 +28,24 @@ export function nextNum(prefix, table) {
   return `${prefix}-${ymd}-${String(seq).padStart(3, '0')}`
 }
 
+// 生成编号并插入：并发下靠唯一索引兜底，冲突后换号重试
+// 把重试收敛在一处，路由不用各自写循环
+export function insertWithNum(prefix, table, insertFn) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const num = nextNum(prefix, table)
+    try {
+      return insertFn(num)
+    } catch (e) {
+      if (!String(e?.message || '').includes('UNIQUE')) throw e
+    }
+  }
+  const err = new Error('编号生成冲突，请重试')
+  err.status = 500
+  throw err
+}
+
 export function initDb() {
+  const result = migrateIfNeeded(db, { dataDir: DATA_DIR, uploadDir: UPLOAD_DIR })
   seedIfEmpty(db)
+  return result
 }

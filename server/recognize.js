@@ -1,0 +1,231 @@
+// 识别管线（业务逻辑，不依赖 express）
+// 单张上传接口与批量队列共用同一份实现，避免两条路径行为不一致
+// 一次识别尝试 = 一条 ocr_runs 记录；失败按退避策略回到 queued，3 次后置 failed
+
+import { randomUUID } from 'node:crypto'
+import { db, insertWithNum } from './db.js'
+import { callExtract, loadImage, mockOcr, MOCK_ENABLED } from './ocr-core.js'
+import { toMinor } from './money.js'
+import { mapReceipt } from './mapper.js'
+
+// 失败重试的退避间隔（毫秒）：5s / 15s / 30s
+const RETRY_DELAYS = [5000, 15000, 30000]
+export const MAX_RETRY = RETRY_DELAYS.length
+
+// 原始错误 → 业务员能看懂的原因
+// 直接抛“识别服务错误(500)”对业务员没有帮助，也无法指导下一步动作
+export function userFacingError(error) {
+  const msg = String(error?.message || '')
+  if (error?.status === 401) return { code: 'AUTH_EXPIRED', text: '登录已过期，请重新登录', retry: false }
+  if (/超时|timeout|aborted/i.test(msg)) return { code: 'TIMEOUT', text: '识别服务繁忙，稍后自动重试', retry: true }
+  if (/未返回总金额/.test(msg)) return { code: 'NO_AMOUNT', text: '未能识别金额，请手工录入', retry: false }
+  if (/未返回票据|不是票据|无法识别/.test(msg)) return { code: 'NOT_RECEIPT', text: '这张图看不清或不是票据，请重拍', retry: false }
+  if (/响应异常|错误\(5|502|503/.test(msg)) return { code: 'SERVICE_DOWN', text: '识别服务暂不可用，稍后自动重试', retry: true }
+  return { code: 'OCR_FAILED', text: msg || '识别失败，请稍后重试', retry: true }
+}
+
+export function imagesOf(receiptId) {
+  return db.prepare('SELECT * FROM receipt_images WHERE receipt_id = ? ORDER BY seq').all(receiptId)
+}
+
+function saveOcrRun(receiptId, attempt, status, durationMs, error, raw) {
+  db.prepare(`
+    INSERT INTO ocr_runs (id, receipt_id, attempt, engine, status, error_code, error_msg,
+      duration_ms, request_meta, response_raw, created_at)
+    VALUES (?, ?, ?, 'extract-v2', ?, ?, ?, ?, NULL, ?, ?)
+  `).run(
+    randomUUID(), receiptId, attempt, status,
+    error?.code || null, error?.text || null, durationMs,
+    raw == null ? null : JSON.stringify(raw).slice(0, 20000),
+    Date.now(),
+  )
+}
+
+function bumpBatch(batchId, ok) {
+  if (!batchId) return
+  db.prepare(`
+    UPDATE batches SET
+      done_count = done_count + 1,
+      failed_count = failed_count + ?
+    WHERE id = ?
+  `).run(ok ? 0 : 1, batchId)
+
+  // 全部结束则收尾
+  db.prepare(`
+    UPDATE batches SET status = 'finished', finished_at = ?
+    WHERE id = ? AND status = 'running' AND done_count >= total_count
+  `).run(Date.now(), batchId)
+}
+
+// 票面币种优先：识别服务给出且是合法币种时以它为准（BR-102）
+function resolveCurrency(candidate, fallback) {
+  if (!candidate) return fallback
+  const code = String(candidate).toUpperCase()
+  const exists = db.prepare('SELECT 1 FROM currencies WHERE code = ?').get(code)
+  return exists ? code : fallback
+}
+
+function normalizeDate(value) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) ? String(value) : null
+}
+
+// 把一张票的识别结果写入票据行
+function writeInvoice(receiptId, invoice, ocr, currency) {
+  db.prepare(`
+    UPDATE receipts SET
+      status = 'pending',
+      currency = ?,
+      bill_date = ?,
+      merchant = ?,
+      description = ?,
+      unit_price = ?,
+      total_amount = ?,
+      details = ?,
+      confidence_doc = ?,
+      confidence_score = ?,
+      confidence_source = ?,
+      confidence_fields = ?,
+      review_status = ?,
+      warnings = ?,
+      fail_reason = NULL,
+      recognized_at = ?,
+      updated_at = ?
+    WHERE id = ?
+  `).run(
+    currency,
+    normalizeDate(invoice.date),
+    invoice.merchantName || null,
+    invoice.description || '',
+    toMinor(invoice.unitPrice, currency),
+    toMinor(invoice.total, currency),
+    invoice.details && invoice.details.length ? JSON.stringify(invoice.details) : null,
+    ocr.confidenceLevel || null,
+    ocr.confidenceScore == null ? null : Math.round(ocr.confidenceScore),
+    ocr.confidenceSource || null,
+    ocr.fields ? JSON.stringify(ocr.fields) : null,
+    ocr.reviewStatus || null,
+    ocr.warnings && ocr.warnings.length ? JSON.stringify(ocr.warnings) : null,
+    Date.now(),
+    Date.now(),
+    receiptId,
+  )
+}
+
+// 多票拆分：一张图识别出多张票时，其余按张建独立记录并共享同一原图
+// 原图不复制文件，只在 receipt_images 里各存一行引用，删除时按引用计数清理
+function splitExtraInvoices(row, ocr, currency) {
+  if (ocr.invoices.length <= 1) return []
+
+  const images = imagesOf(row.id)
+  const created = []
+  for (let i = 1; i < ocr.invoices.length; i++) {
+    const invoice = ocr.invoices[i]
+    const childId = randomUUID()
+    const child = insertWithNum('RC', 'receipts', (num) => {
+      db.prepare(`
+        INSERT INTO receipts (id, num, owner_id, batch_id, country, currency, expense_type,
+          status, parent_receipt_id, split_index, created_at, updated_at)
+        VALUES (?, ?, ?, NULL, ?, ?, ?, 'pending', ?, ?, ?, ?)
+      `).run(childId, num, row.owner_id, row.country, currency, row.expense_type,
+        row.id, i, Date.now(), Date.now())
+      return db.prepare('SELECT * FROM receipts WHERE id = ?').get(childId)
+    })
+
+    // 共享原图：只建引用行，不复制文件
+    const insImage = db.prepare(`
+      INSERT INTO receipt_images (id, receipt_id, seq, file_name, mime, size_bytes, width, height, sha256, phash, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?)
+    `)
+    for (const img of images) {
+      insImage.run(randomUUID(), childId, img.seq, img.file_name, img.mime, img.size_bytes, img.sha256, Date.now())
+    }
+
+    writeInvoice(childId, invoice, ocr, currency)
+    created.push(child)
+  }
+  return created
+}
+
+/**
+ * 识别一张票据
+ * @param {string} receiptId
+ * @param {{ token?: string }} options
+ * @returns {{ skipped: boolean, receipt: object, splits: object[] }}
+ */
+export async function recognizeOne(receiptId, options = {}) {
+  const row = db.prepare('SELECT * FROM receipts WHERE id = ? AND deleted_at IS NULL').get(receiptId)
+  if (!row) {
+    const err = new Error('票据不存在')
+    err.status = 404
+    throw err
+  }
+  // 只有待识别/识别中可进入；其余状态直接返回当前值（幂等）
+  if (row.status !== 'queued' && row.status !== 'recognizing') {
+    return { skipped: true, receipt: mapReceipt(row), splits: [] }
+  }
+
+  db.prepare("UPDATE receipts SET status = 'recognizing', updated_at = ? WHERE id = ?").run(Date.now(), row.id)
+
+  const attempt = db.prepare('SELECT COUNT(*) AS c FROM ocr_runs WHERE receipt_id = ?').get(row.id).c + 1
+  const images = imagesOf(row.id)
+  const started = Date.now()
+
+  if (!images.length) {
+    const error = { code: 'NO_IMAGE', text: '票据缺少图片' }
+    saveOcrRun(row.id, attempt, 'failed', 0, error, null)
+    db.prepare("UPDATE receipts SET status = 'failed', fail_reason = ?, updated_at = ? WHERE id = ?")
+      .run(error.text, Date.now(), row.id)
+    bumpBatch(row.batch_id, false)
+    throw new Error(error.text)
+  }
+
+  let ocr = null
+  try {
+    const files = images.map((img) => loadImage(`/uploads/${img.file_name}`))
+    ocr = await callExtract(files, row.expense_type, row.country, row.currency, options.token)
+    saveOcrRun(row.id, attempt, 'success', Date.now() - started, null, ocr.raw)
+  } catch (e) {
+    const error = userFacingError(e)
+    saveOcrRun(row.id, attempt, 'failed', Date.now() - started, error, null)
+
+    // 登录过期：不消耗重试次数，稍后再试；单张上传接口需要把 401 透出去
+    if (e?.status === 401) {
+      db.prepare("UPDATE receipts SET status = 'queued', next_retry_at = ?, updated_at = ? WHERE id = ?")
+        .run(Date.now() + 60000, Date.now(), row.id)
+      throw e
+    }
+
+    // 演示模式：识别服务不可用时用预设兜底
+    if (!MOCK_ENABLED) {
+      const retryCount = row.retry_count + 1
+      if (error.retry && retryCount < MAX_RETRY) {
+        const delay = RETRY_DELAYS[retryCount - 1]
+        db.prepare(`
+          UPDATE receipts SET status = 'queued', retry_count = ?, next_retry_at = ?, fail_reason = ?, updated_at = ?
+          WHERE id = ?
+        `).run(retryCount, Date.now() + delay, error.text, Date.now(), row.id)
+      } else {
+        db.prepare(`
+          UPDATE receipts SET status = 'failed', retry_count = ?, fail_reason = ?, next_retry_at = NULL, updated_at = ?
+          WHERE id = ?
+        `).run(retryCount, error.text, Date.now(), row.id)
+      }
+      bumpBatch(row.batch_id, false)
+      const err = new Error(error.text)
+      err.code = error.code
+      err.status = 502
+      throw err
+    }
+    ocr = mockOcr(row.country, row.expense_type)
+  }
+
+  // 成功：先写主票据，再按需要拆分
+  const primary = ocr.invoices[0]
+  const currency = resolveCurrency(ocr.currency, row.currency)
+  writeInvoice(row.id, primary, ocr, currency)
+  const splits = splitExtraInvoices(row, ocr, currency)
+  bumpBatch(row.batch_id, true)
+
+  const updated = db.prepare('SELECT * FROM receipts WHERE id = ?').get(row.id)
+  return { skipped: false, receipt: mapReceipt(updated), splits: splits.map((s) => mapReceipt(s)) }
+}
