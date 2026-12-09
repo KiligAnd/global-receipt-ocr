@@ -222,36 +222,19 @@ function amountText(r) {
 
 const rmbText = (value) => `¥${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
-// 汇率单价：小额币种（IDR 等）需要更多小数位，否则会显示成 ¥0.00
-function rateValueText(rate) {
-  const n = Number(rate)
-  const digits = n >= 1 ? 4 : 6
-  const text = n.toFixed(digits).replace(/0+$/, '').replace(/\.$/, '')
-  return `¥${text}`
-}
-
-// 金额展示：人民币为主，外币为辅
-// 已入清单用清单换算金额；未入清单用参考汇率折算并标注；两者都没有时退回外币
-function moneyOf(r) {
-  if (r.total == null) return { primary: '—', foreign: '', rate: '', ref: false }
-
-  const foreign = `${amountText(r)} ${currencyOf(r)}`
-
-  if (r.listRmb != null) {
-    return { primary: rmbText(r.listRmb), foreign, rate: '', ref: false }
-  }
+// 卡片只展示人民币：已入清单用清单金额，未入清单用参考汇率折算
+// 取不到汇率时显示破折号，不退回外币，避免与人民币口径混淆
+function rmbOf(r) {
+  if (r.total == null) return '—'
+  if (r.listRmb != null) return rmbText(r.listRmb)
 
   const rate = rateMap.value[currencyOf(r)]
-  if (!rate) return { primary: foreign, foreign: '', rate: '', ref: false }
-
-  const rmb = Math.round(Number(r.total) * Number(rate) * 100) / 100
-  return {
-    primary: rmbText(rmb),
-    foreign,
-    rate: `1 ${currencyOf(r)}≈${rateValueText(rate)} · 参考`,
-    ref: true,
-  }
+  if (!rate) return '—'
+  return rmbText(Math.round(Number(r.total) * Number(rate) * 100) / 100)
 }
+
+// 是否为参考汇率折算（未入清单且取到了参考汇率）
+const isReference = (r) => r.listRmb == null && r.total != null && !!rateMap.value[currencyOf(r)]
 
 const merchantOf = (r) => r.merchantName || '未识别商户'
 
@@ -631,9 +614,7 @@ async function deleteActive() {
             </button>
           </div>
           <div v-else class="rc-money">
-            <span class="rc-amt">{{ moneyOf(r).primary }}</span>
-            <span v-if="moneyOf(r).foreign" class="rc-cur">{{ moneyOf(r).foreign }}</span>
-            <span v-if="moneyOf(r).rate" class="rc-ref is-ref">{{ moneyOf(r).rate }}</span>
+            <span class="rc-amt">{{ rmbOf(r) }}</span>
           </div>
         </div>
       </div>
@@ -689,9 +670,9 @@ async function deleteActive() {
           <span class="dl">票面金额</span>
           <span class="dv tnum">{{ amountText(active) }} {{ currencyOf(active) }}</span>
         </div>
-        <div v-if="moneyOf(active).foreign" class="detail-row">
-          <span class="dl">人民币{{ moneyOf(active).ref ? '（参考）' : '' }}</span>
-          <span class="dv tnum" style="font-weight:700;color:var(--primary)">{{ moneyOf(active).primary }}</span>
+        <div v-if="rmbOf(active) !== '—'" class="detail-row">
+          <span class="dl">人民币{{ isReference(active) ? '（参考）' : '' }}</span>
+          <span class="dv tnum" style="font-weight:700;color:var(--primary)">{{ rmbOf(active) }}</span>
         </div>
         <div v-if="active.confidenceLevel" class="detail-row">
           <span class="dl">识别分档</span>
@@ -1059,12 +1040,6 @@ async function deleteActive() {
   font-variant-numeric: tabular-nums;
 }
 .rc-cur { font-size: 11px; color: var(--text-secondary); }
-.rc-ref {
-  font-size: 11px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-.rc-ref.is-ref { color: var(--text-tertiary); }
 
 .rc-fail {
   display: flex;
