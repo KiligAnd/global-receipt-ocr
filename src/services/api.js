@@ -118,6 +118,10 @@ export const api = {
   recallList: (id) => request(`/api/lists/${id}/recall`, { method: 'POST', body: {} }),
   deleteList: (id) => request(`/api/lists/${id}`, { method: 'DELETE' }),
   listExports: (id) => request(`/api/lists/${id}/exports`),
+  // BIP 推送与收回：一次推送 = n 张账单 + 1 张报销单
+  pushListBip: (id) => request(`/api/lists/${id}/push-bip`, { method: 'POST', body: {}, timeout: 120000 }),
+  withdrawListBip: (id) => request(`/api/lists/${id}/withdraw-bip`, { method: 'POST', body: {}, timeout: 120000 }),
+  getListBip: (id) => request(`/api/lists/${id}/bip`),
   // 导出由浏览器直接下载（服务端生成文件并记版本）
   listExportUrl: (id) => `/api/lists/${id}/export`,
 

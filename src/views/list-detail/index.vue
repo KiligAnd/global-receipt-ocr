@@ -14,6 +14,8 @@ const list = ref(null)
 const loadError = ref('')
 const review = ref(null) // 审核意见（待审核/已审核时展示）
 const exporting = ref(false)
+const pushing = ref(false)
+const withdrawing = ref(false)
 
 onMounted(async () => {
   await load()
@@ -27,6 +29,54 @@ async function load() {
     }
   } catch (e) {
     loadError.value = e.message || '清单不存在'
+  }
+}
+
+// 推送 BIP：一次生成 n 张账单 + 1 张报销单，全成功才算成功
+async function pushBip() {
+  if (pushing.value) return
+  try {
+    await showConfirmDialog({
+      title: '推送 BIP？',
+      message: `将为清单内 ${list.value.itemCount} 张票据生成账单，并生成 1 张差旅费报销单。推送成功后票据将锁定为已使用。`,
+      confirmButtonText: '推送',
+      cancelButtonText: '取消',
+    })
+  } catch { return }
+  pushing.value = true
+  try {
+    const r = await api.pushListBip(list.value.id)
+    await load()
+    showToast(`推送成功：报销单 ${r.reportNo}，账单 ${r.billCount} 张`)
+  } catch (e) {
+    await load()
+    showToast(e.message || '推送失败')
+  } finally {
+    pushing.value = false
+  }
+}
+
+// 收回 BIP：删除对应报销单与账单，全部成功后才回滚本地
+async function withdrawBip() {
+  if (withdrawing.value) return
+  try {
+    await showConfirmDialog({
+      title: '收回 BIP 单据？',
+      message: `将删除 BIP 中的 1 张报销单与对应账单，BIP 里手工修改过的内容会一并丢失。收回成功后可重新编辑并推送。`,
+      confirmButtonText: '收回',
+      confirmButtonColor: '#F53F3F',
+      cancelButtonText: '取消',
+    })
+  } catch { return }
+  withdrawing.value = true
+  try {
+    const r = await api.withdrawListBip(list.value.id)
+    await load()
+    showToast(`已收回，删除账单 ${r.billCount} 张`)
+  } catch (e) {
+    showToast(e.message || '收回失败')
+  } finally {
+    withdrawing.value = false
   }
 }
 
@@ -142,6 +192,12 @@ async function removeList() {
           <div v-if="list.trips && list.trips.length">🧳 来源行程：{{ list.trips.map(t => t.title).join('、') }}</div>
           <div>📅 创建日期：{{ fmtTs(list.createdAt) }}　打印日期：{{ fmtTs(list.printedAt) }}</div>
           <div>🧾 票据张数：{{ list.items.length }}张　汇率：{{ list.rate }}</div>
+          <div v-if="list.pushStatus === 'pushed'" style="color:var(--primary)">
+            📤 BIP 报销单：{{ list.bipReportNo }}（{{ list.bipState === 'saved' ? '保存' : list.bipState || '已推送' }}）
+          </div>
+          <div v-else-if="list.pushStatus === 'failed'" style="color:var(--danger)">
+            ⚠ 上次推送失败，可重新推送
+          </div>
         </div>
       </div>
 
@@ -194,9 +250,31 @@ async function removeList() {
         </table>
       </div>
 
+      <!-- 已推送：逐票账单 -->
+      <div v-if="list.pushStatus === 'pushed' && list.items.length" class="card">
+        <div style="font-size:13px;font-weight:600;margin-bottom:6px">BIP 账单</div>
+        <div
+          v-for="it in list.items" :key="it.receiptId"
+          style="display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:6px 0;border-top:1px solid var(--border-light)"
+        >
+          <span class="tnum">{{ it.num }}</span>
+          <span class="tnum" style="color:var(--text-secondary)">{{ it.bipBillNo || '—' }}</span>
+        </div>
+      </div>
+
       <div class="upload-actions no-print">
         <button v-if="list.status === 'draft'" class="btn btn-primary" @click="submitReview()">📤 提交审核</button>
         <button v-if="list.status === 'pending_review'" class="btn btn-outline" @click="recallReview()">↩️ 收回修改</button>
+        <!-- 审核通过且未推送（含上次失败）→ 推送 BIP -->
+        <button
+          v-if="list.status === 'approved' && list.pushStatus !== 'pushed'"
+          class="btn btn-primary" :disabled="pushing" @click="pushBip()"
+        >{{ pushing ? '推送中…' : '📤 推送 BIP' }}</button>
+        <!-- 已推送 → 可收回，删除 BIP 单据后回到可编辑 -->
+        <button
+          v-if="list.pushStatus === 'pushed'"
+          class="btn btn-outline" :disabled="withdrawing" @click="withdrawBip()"
+        >{{ withdrawing ? '收回中…' : '↩️ 收回 BIP' }}</button>
         <button v-if="['draft', 'rejected'].includes(list.status)" class="btn btn-outline" @click="removeList()">🗑️ 删除清单</button>
         <button class="btn btn-outline" @click="confirmPrint()">🖨️ 打印清单</button>
         <button class="btn btn-outline" :disabled="exporting" @click="exportDetail()">
@@ -204,14 +282,18 @@ async function removeList() {
         </button>
       </div>
 
+      <div v-if="list.status === 'approved' && list.pushStatus === 'not_pushed'" class="card no-print text-center text-secondary" style="padding:10px">
+        💡 审核通过：可推送 BIP 生成账单与报销单，推送后票据锁定为已使用
+      </div>
+      <div v-else-if="list.pushStatus === 'pushed'" class="card no-print text-center text-secondary" style="padding:10px">
+        💡 已推送 BIP：如需修改，先「收回 BIP」删除单据，再编辑重推
+      </div>
+
       <div v-if="list.status === 'draft'" class="card no-print text-center text-secondary" style="padding:10px">
         💡 保存状态：票据已被本清单占用，但状态不变；删除清单即可释放
       </div>
       <div v-else-if="list.status === 'pending_review'" class="card no-print text-center text-secondary" style="padding:10px">
         💡 待审核：财务审核通过后票据才会锁定为已使用
-      </div>
-      <div v-else-if="list.status === 'approved'" class="card no-print text-center text-secondary" style="padding:10px">
-        💡 审核通过：票据已锁定为已使用
       </div>
       <div v-else-if="list.status === 'rejected'" class="card no-print text-center text-secondary" style="padding:10px">
         💡 已驳回：按驳回原因修改后可重新提交审核

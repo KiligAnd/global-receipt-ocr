@@ -263,19 +263,104 @@ function verifyMigration(db, expect) {
   if (bad.length) throw new Error(`迁移校验失败：${bad.length} 张清单合计与明细不等`)
 }
 
+// v3：BIP 推送字段与台账
+// v2 只做本地报销，v3 起承担与 BIP 的单据链回写（一次推送：n 张账单 + 1 张报销单）
+function applyV3(db) {
+  const addColumn = (table, column, type) => {
+    if (columnsOf(db, table).has(column)) return
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`)
+  }
+
+  for (const [column, type] of [
+    ['bip_report_id', 'TEXT'], ['bip_report_no', 'TEXT'], ['external_ref', 'TEXT'],
+    ['bip_state', 'TEXT'], ['pushed_at', 'INTEGER'],
+    ['push_status', "TEXT NOT NULL DEFAULT 'not_pushed'"],
+    ['push_attempt', 'INTEGER NOT NULL DEFAULT 0'],
+  ]) {
+    addColumn('expense_lists', column, type)
+  }
+
+  for (const [column, type] of [
+    ['bip_bill_id', 'TEXT'], ['bip_bill_no', 'TEXT'],
+    ['bip_invoice_id', 'TEXT'], ['bip_invoice_no', 'TEXT'],
+    ['external_ref', 'TEXT'], ['pushed_at', 'INTEGER'],
+  ]) {
+    addColumn('expense_items', column, type)
+  }
+
+  // 先补列，再建新表与索引：索引引用 external_ref，列必须先存在
+  createSchema(db)
+
+  // 历史数据补齐：外部来源号与已推送状态
+  db.prepare('UPDATE expense_lists SET external_ref = num WHERE external_ref IS NULL').run()
+  db.prepare("UPDATE expense_lists SET push_status = 'pushed' WHERE status = 'pushed' AND push_status = 'not_pushed'").run()
+  db.prepare(`
+    UPDATE expense_items SET external_ref = (
+      SELECT l.num || '-' || r.num
+      FROM expense_lists l JOIN receipts r ON r.id = expense_items.receipt_id
+      WHERE l.id = expense_items.list_id
+    ) WHERE external_ref IS NULL
+  `).run()
+
+  backfillReceiptDetails(db)
+
+  db.prepare('INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+    .run(3, 'v3-bip-fields', Date.now())
+  db.pragma('user_version = 3')
+}
+
+// 把 receipts.details 的 JSON 明细拆成行，账单明细主键挂在这一层
+function backfillReceiptDetails(db) {
+  const rows = db.prepare("SELECT id, currency, details FROM receipts WHERE details IS NOT NULL AND details != ''").all()
+  const ins = db.prepare(`
+    INSERT OR IGNORE INTO receipt_details
+      (id, receipt_id, line_no, name, quantity, unit, unit_price_minor, amount_minor, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `)
+
+  db.transaction(() => {
+    for (const row of rows) {
+      const exists = db.prepare('SELECT 1 FROM receipt_details WHERE receipt_id = ? LIMIT 1').get(row.id)
+      if (exists) continue
+
+      let details = []
+      try {
+        details = JSON.parse(row.details)
+      } catch {
+        continue
+      }
+      if (!Array.isArray(details)) continue
+
+      details.forEach((d, index) => {
+        ins.run(
+          randomUUID(), row.id, index + 1, String(d.name || ''),
+          d.quantity == null ? null : Number(d.quantity), d.unit || null,
+          toMinor(d.unitPrice, row.currency), toMinor(d.amount, row.currency), Date.now(),
+        )
+      })
+    }
+  })()
+}
+
 export function migrateIfNeeded(db, { dataDir, uploadDir }) {
   const version = db.pragma('user_version', { simple: true })
-  if (version >= 2) return { fresh: false, migrated: false }
+  if (version >= 3) return { fresh: false, migrated: false }
+
+  // 已经是 v2 的库：只补 BIP 字段与新表
+  if (version >= 2) {
+    applyV3(db)
+    return { fresh: false, migrated: true, toVersion: 3 }
+  }
 
   const hasOld = tableExists(db, 'receipts') && columnsOf(db, 'receipts').has('total_price')
   if (!hasOld) {
     createSchema(db)
     seedUsers(db)
     seedRates(db)
-    db.pragma('user_version = 2')
     db.prepare('INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
       .run(2, 'init-v2', Date.now())
-    return { fresh: true, migrated: false }
+    applyV3(db)
+    return { fresh: true, migrated: true, toVersion: 3 }
   }
 
   // 旧库：先落盘 WAL，保证备份文件包含最新数据
@@ -321,5 +406,6 @@ export function migrateIfNeeded(db, { dataDir, uploadDir }) {
     db.pragma('foreign_keys = ON')
   }
 
+  applyV3(db)
   return { fresh: false, migrated: true, expect }
 }

@@ -129,6 +129,11 @@ export function mapList(row, options = {}) {
     country: row.country,
     currency: row.currency,
     status: row.status,
+    pushStatus: row.push_status || 'not_pushed',
+    bipReportNo: row.bip_report_no || null,
+    bipReportId: row.bip_report_id || null,
+    bipState: row.bip_state || null,
+    pushedAt: row.pushed_at || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     printedAt: row.printed_at,
@@ -157,6 +162,10 @@ export function mapList(row, options = {}) {
       rate: fromRateInt(i.rate_int),
       rmb: rmbFromMinor(i.rmb_amount),
       remark: i.remark || '',
+      bipBillId: i.bip_bill_id || null,
+      bipBillNo: i.bip_bill_no || null,
+      bipInvoiceId: i.bip_invoice_id || null,
+      bipInvoiceNo: i.bip_invoice_no || null,
     })),
   }
 }

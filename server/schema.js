@@ -104,7 +104,16 @@ CREATE TABLE IF NOT EXISTS expense_lists (
   printed_at    INTEGER,
   created_at    INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL,
-  deleted_at    INTEGER
+  deleted_at    INTEGER,
+  -- BIP 推送（清单粒度 = 报销单）
+  bip_report_id TEXT,
+  bip_report_no TEXT,
+  external_ref  TEXT,
+  push_status   TEXT NOT NULL DEFAULT 'not_pushed'
+                CHECK (push_status IN ('not_pushed','pushing','pushed','failed')),
+  bip_state     TEXT,
+  push_attempt  INTEGER NOT NULL DEFAULT 0,
+  pushed_at     INTEGER
 );
 
 -- country 仅用于列表展示（主国家），币种以 currency 为准
@@ -207,7 +216,62 @@ CREATE TABLE IF NOT EXISTS expense_items (
   rate_int     INTEGER NOT NULL,
   rmb_amount   INTEGER NOT NULL,
   remark       TEXT,
+  -- BIP 推送（明细粒度 = 一张票 = 一张账单）
+  bip_bill_id    TEXT,
+  bip_bill_no    TEXT,
+  bip_invoice_id TEXT,
+  bip_invoice_no TEXT,
+  external_ref   TEXT,
+  pushed_at      INTEGER,
   UNIQUE (list_id, receipt_id)
+);
+
+-- 票内明细行：账单里的明细，对应发票明细主键
+CREATE TABLE IF NOT EXISTS receipt_details (
+  id                     TEXT PRIMARY KEY,
+  receipt_id             TEXT NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
+  line_no                INTEGER NOT NULL,
+  name                   TEXT NOT NULL DEFAULT '',
+  quantity               REAL,
+  unit                   TEXT,
+  unit_price_minor       INTEGER,
+  amount_minor           INTEGER,
+  bip_bill_detail_id     TEXT,
+  bip_invoice_detail_id  TEXT,
+  created_at             INTEGER NOT NULL,
+  UNIQUE (receipt_id, line_no)
+);
+
+-- 推送批次：每次推送一个版本（rev1/rev2…）
+CREATE TABLE IF NOT EXISTS push_batches (
+  id          TEXT PRIMARY KEY,
+  list_id     TEXT NOT NULL REFERENCES expense_lists(id) ON DELETE CASCADE,
+  rev         INTEGER NOT NULL,
+  action      TEXT NOT NULL,
+  status      TEXT NOT NULL CHECK (status IN ('success','failed','voided')),
+  report_id   TEXT,
+  report_no   TEXT,
+  bill_count  INTEGER NOT NULL DEFAULT 0,
+  error_msg   TEXT,
+  operator    TEXT,
+  created_at  INTEGER NOT NULL
+);
+
+-- 推送流水：逐票逐行的调用结果
+CREATE TABLE IF NOT EXISTS push_logs (
+  id          TEXT PRIMARY KEY,
+  batch_id    TEXT,
+  list_id     TEXT NOT NULL,
+  stage       TEXT NOT NULL,
+  item_id     TEXT,
+  external_ref TEXT,
+  bip_id      TEXT,
+  bip_no      TEXT,
+  status      TEXT NOT NULL CHECK (status IN ('success','failed')),
+  error_code  TEXT,
+  error_msg   TEXT,
+  duration_ms INTEGER,
+  created_at  INTEGER NOT NULL
 );
 
 -- ===== 质量与风控 =====
@@ -316,6 +380,10 @@ CREATE INDEX IF NOT EXISTS idx_audit_entity          ON audit_log(entity, entity
 CREATE INDEX IF NOT EXISTS idx_opinions_list         ON review_opinions(list_id, round);
 CREATE INDEX IF NOT EXISTS idx_rates_lookup          ON rates(currency, effective_date DESC);
 CREATE INDEX IF NOT EXISTS idx_ocr_receipt           ON ocr_runs(receipt_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_receipt_details       ON receipt_details(receipt_id);
+CREATE INDEX IF NOT EXISTS idx_items_external_ref    ON expense_items(external_ref);
+CREATE INDEX IF NOT EXISTS idx_push_logs_list        ON push_logs(list_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_push_batches_list     ON push_batches(list_id, rev);
 `
 
 // 币种主数据：含小数位与展示符号。新增国家时在这里补一行即可

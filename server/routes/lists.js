@@ -15,6 +15,7 @@ import { currencyOfCountry } from '../migrate.js'
 import { latestRateInt } from '../rates.js'
 import { generateOpinions, saveOpinions, buildChecks } from '../review-engine.js'
 import { writeExportFile } from '../export.js'
+import { pushListToBip, withdrawListFromBip } from '../push-service.js'
 
 const router = express.Router()
 
@@ -288,6 +289,57 @@ router.post('/:id/print', (req, res) => {
     action: 'print', source: 'manual_input',
   })
   res.json({ success: true, data: mapList(getListRow(list.id)) })
+})
+
+// ===== 推送 BIP：一次推送 = n 张账单 + 1 张报销单，全成功才算成功 =====
+router.post('/:id/push-bip', async (req, res) => {
+  try {
+    const result = await pushListToBip(req.params.id, resolveActor(db, req))
+    res.json({ success: true, data: result })
+  } catch (e) {
+    res.status(e.status || 500).json({ success: false, error: e.message || '推送失败' })
+  }
+})
+
+// ===== 收回：删除 BIP 单据并回滚本地，全部删成功才回滚 =====
+router.post('/:id/withdraw-bip', async (req, res) => {
+  try {
+    const result = await withdrawListFromBip(req.params.id, resolveActor(db, req))
+    res.json({ success: true, data: result })
+  } catch (e) {
+    res.status(e.status || 500).json({ success: false, error: e.message || '收回失败' })
+  }
+})
+
+// ===== 单据链详情：报销单、逐票账单、推送流水 =====
+router.get('/:id/bip', (req, res) => {
+  const list = getListRow(req.params.id)
+  if (!list) return res.status(404).json({ success: false, error: '清单不存在' })
+
+  const items = db.prepare(`
+    SELECT i.id, i.seq, i.external_ref, i.bip_bill_id, i.bip_bill_no,
+           i.bip_invoice_id, i.bip_invoice_no, r.num AS receipt_num, r.merchant
+    FROM expense_items i
+    JOIN receipts r ON r.id = i.receipt_id
+    WHERE i.list_id = ? ORDER BY i.seq
+  `).all(list.id)
+
+  const logs = db.prepare('SELECT * FROM push_logs WHERE list_id = ? ORDER BY created_at DESC LIMIT 50').all(list.id)
+  const batches = db.prepare('SELECT * FROM push_batches WHERE list_id = ? ORDER BY rev DESC').all(list.id)
+
+  res.json({
+    success: true,
+    data: {
+      pushStatus: list.push_status,
+      bipReportId: list.bip_report_id,
+      bipReportNo: list.bip_report_no,
+      bipState: list.bip_state,
+      pushedAt: list.pushed_at,
+      items,
+      logs,
+      batches,
+    },
+  })
 })
 
 // ===== 导出 =====
