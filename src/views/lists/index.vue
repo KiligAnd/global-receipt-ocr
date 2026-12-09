@@ -280,14 +280,7 @@ function openDetail(l) {
     </div>
 
     <!-- 条件摘要 -->
-    <div v-if="hasActiveQuery" class="active-filters">
-      <button v-if="status !== 'all'" class="af-chip" type="button" @click="status = 'all'">{{ statusLabel }} ✕</button>
-      <button v-if="tripFilter !== 'all'" class="af-chip" type="button" @click="tripFilter = 'all'">{{ tripLabel }} ✕</button>
-      <button v-if="currency" class="af-chip" type="button" @click="currency = ''">{{ currency }} ✕</button>
-      <button v-if="dateFrom || dateTo" class="af-chip" type="button" @click="dateFrom = ''; dateTo = ''">{{ dateLabel }} ✕</button>
-      <button v-if="appliedKeyword" class="af-chip" type="button" @click="keyword = ''; appliedKeyword = ''">{{ appliedKeyword }} ✕</button>
-      <button class="af-reset" type="button" @click="clearAllQuery">重置</button>
-    </div>
+    <!-- 已选条件不再单独占一行，筛选结果只体现在按钮文字与计数上 -->
 
     <div class="list-head">
       <span class="list-count">共 {{ filtered.length }} 张清单</span>
@@ -486,14 +479,7 @@ function openDetail(l) {
 }
 .search-input::placeholder { color: var(--text-tertiary); }
 
-/* ===== 条件摘要 ===== */
-.active-filters {
-  display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  padding: 2px 0 6px;
-  -webkit-overflow-scrolling: touch;
-}
+/* ===== 日期弹层内的快捷区间按钮 ===== */
 .af-chip {
   flex: none;
   height: 28px;
@@ -505,16 +491,7 @@ function openDetail(l) {
   font-size: 12px;
   cursor: pointer;
 }
-.af-reset {
-  flex: none;
-  height: 28px;
-  padding: 0 8px;
-  border: none;
-  background: none;
-  color: var(--text-tertiary);
-  font-size: 12px;
-  cursor: pointer;
-}
+.af-chip:active { opacity: 0.7; }
 
 .list-head {
   display: flex;

@@ -162,21 +162,7 @@ const dateLabel = computed(() => {
   return `${short(dateFrom.value)}~${short(dateTo.value)}`
 })
 
-const countryName = computed(() => (country.value ? COUNTRIES[country.value]?.name || country.value : ''))
 const countryLabel = computed(() => (country.value ? COUNTRIES[country.value]?.name || country.value : '全部国家'))
-
-function toggleType(key) {
-  const i = types.value.indexOf(key)
-  if (i >= 0) types.value.splice(i, 1)
-  else types.value.push(key)
-}
-
-function resetFilters() {
-  country.value = ''
-  types.value = []
-  dateFrom.value = ''
-  dateTo.value = ''
-}
 
 function openDatePop() {
   dateDraft.from = dateFrom.value
@@ -545,13 +531,7 @@ async function deleteActive() {
 
     <!-- 第三行已并入第一行，这里保留空位由样式控制间距 -->
 
-    <!-- 命中的筛选条件（只在有筛选时出现） -->
-    <div v-if="hasAnyFilter" class="active-filters">
-      <button v-if="country" class="af-chip" type="button" @click="country = ''">{{ countryName }} ✕</button>
-      <button v-if="dateFrom || dateTo" class="af-chip" type="button" @click="dateFrom = ''; dateTo = ''">{{ dateLabel }} ✕</button>
-      <button v-for="t in types" :key="t" class="af-chip" type="button" @click="toggleType(t)">{{ typeInfo(t).label }} ✕</button>
-      <button class="af-reset" type="button" @click="resetFilters">重置</button>
-    </div>
+    <!-- 已选条件不再单独占一行，筛选结果只体现在按钮文字与计数上 -->
 
     <!-- 计数 / 多选入口 -->
     <div class="list-head">
@@ -888,14 +868,7 @@ async function deleteActive() {
 }
 .search-input::placeholder { color: var(--text-tertiary); }
 
-/* ===== 筛选摘要 ===== */
-.active-filters {
-  display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  padding: 2px 0 6px;
-  -webkit-overflow-scrolling: touch;
-}
+/* ===== 日期弹层内的快捷区间按钮 ===== */
 .af-chip {
   flex: none;
   height: 28px;
@@ -907,16 +880,7 @@ async function deleteActive() {
   font-size: 12px;
   cursor: pointer;
 }
-.af-reset {
-  flex: none;
-  height: 28px;
-  padding: 0 8px;
-  border: none;
-  background: none;
-  color: var(--text-tertiary);
-  font-size: 12px;
-  cursor: pointer;
-}
+.af-chip:active { opacity: 0.7; }
 
 /* ===== 计数行 ===== */
 .list-head {
