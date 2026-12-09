@@ -190,8 +190,8 @@ body {
 .btn-float {
   position: fixed;
   bottom: 84px;
-  left: 50%;
-  transform: translateX(min(50vw, 210px) - 26px);
+  /* 直接贴右下角，不再用 left:50% + translate 计算，避免窄屏跑偏或落到中间 */
+  right: 16px;
   width: 52px;
   height: 52px;
   border-radius: 50%;
@@ -207,8 +207,14 @@ body {
   justify-content: center;
   transition: all var(--transition);
 }
+/* 宽屏时页面被限制在 420px 居中，按钮跟随容器右边缘，不贴到屏幕最外侧 */
+@media (min-width: 480px) {
+  .btn-float {
+    right: calc(50vw - 210px + 16px);
+  }
+}
 .btn-float:active {
-  transform: translateX(min(50vw, 210px) - 26px) scale(0.93);
+  transform: scale(0.93);
 }
 
 /* ===== 表单 ===== */

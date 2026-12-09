@@ -1142,4 +1142,6 @@ async function deleteActive() {
 .date-row { display: flex; align-items: center; gap: 8px; }
 .date-sep { font-size: 12px; color: var(--text-secondary); }
 .has-batch-bar { padding-bottom: 132px; }
+/* 多选时底部有批量栏，隐藏悬浮的“+”避免遮挡 */
+.has-batch-bar .btn-float { display: none; }
 </style>
