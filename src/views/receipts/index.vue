@@ -43,6 +43,29 @@ function runQuery() {
   appliedKeyword.value = keyword.value.trim()
 }
 
+// 是否还有任何生效的筛选条件（决定清除按钮的可用状态）
+const hasActiveQuery = computed(() => {
+  return status.value !== 'all' ||
+    tripFilter.value !== 'all' ||
+    !!country.value ||
+    types.value.length > 0 ||
+    !!dateFrom.value ||
+    !!dateTo.value ||
+    !!appliedKeyword.value
+})
+
+// 一键清除全部条件：状态、行程、国家、类型、日期、关键字
+function clearAllQuery() {
+  status.value = 'all'
+  tripFilter.value = 'all'
+  country.value = ''
+  types.value = []
+  dateFrom.value = ''
+  dateTo.value = ''
+  keyword.value = ''
+  appliedKeyword.value = ''
+}
+
 // 汇率台账：用于未入清单票据的人民币参考金额
 const rateMap = ref({})
 
@@ -501,6 +524,13 @@ async function deleteActive() {
       <button class="dd-btn" :class="{ active: types.length > 0 }" type="button" @click="showTypeFilter = true">
         <span class="dd-text">{{ typeLabel }}</span><span class="dd-arrow">▾</span>
       </button>
+      <button
+        class="dd-clear"
+        type="button"
+        title="清除全部筛选"
+        :disabled="!hasActiveQuery"
+        @click="clearAllQuery"
+      >✕</button>
     </div>
 
     <!-- 第二行：日期 + 模糊查询 + 查询 -->
@@ -791,6 +821,22 @@ async function deleteActive() {
   flex: none;
   font-size: 10px;
   color: var(--text-tertiary);
+}
+/* 一键清除：无筛选条件时置灰，避免误以为可点 */
+.dd-clear {
+  flex: none;
+  width: 32px;
+  height: 36px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+.dd-clear:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .query-row2 {
