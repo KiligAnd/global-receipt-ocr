@@ -282,27 +282,30 @@ function openDetail(l) {
     <!-- 清单卡片 -->
     <div>
       <div v-for="l in filtered" :key="l.id" class="lc" @click="openDetail(l)">
-        <div class="lc-top">
-          <span class="lc-num tnum">{{ l.num }}</span>
-          <StatusBadge :status="l.status" />
-        </div>
+        <div class="lc-body">
+          <div class="lc-main">
+            <div class="lc-title">{{ l.title }}</div>
 
-        <div class="lc-title">{{ l.title }}</div>
+            <div class="lc-meta">
+              <template v-if="tripNames(l)">
+                <span class="lc-trip">{{ tripNames(l) }}</span>
+                <span class="dot">·</span>
+              </template>
+              <span>{{ l.itemCount }} 张票</span>
+            </div>
 
-        <div class="lc-meta">
-          <template v-if="tripNames(l)">
-            <span class="lc-trip">{{ tripNames(l) }}</span>
-            <span class="dot">·</span>
-          </template>
-          <span>{{ l.itemCount }} 张票</span>
-        </div>
+            <div class="lc-num tnum">{{ l.num }}</div>
 
-        <div v-if="l.status === 'rejected'" class="lc-reject">
-          驳回：{{ l.rejectNote || '请查看详情' }}
-        </div>
+            <div v-if="l.status === 'rejected'" class="lc-reject">
+              驳回：{{ l.rejectNote || '请查看详情' }}
+            </div>
+          </div>
 
-        <div class="lc-money">
-          <span class="lc-rmb tnum">{{ fmtRmb(l.totalRmb) }}</span>
+          <!-- 状态在上、金额在下，与票据卡片保持一致 -->
+          <div class="lc-right">
+            <StatusBadge :status="l.status" />
+            <span class="lc-rmb tnum">{{ fmtRmb(l.totalRmb) }}</span>
+          </div>
         </div>
 
         <div class="lc-foot">
@@ -522,13 +525,14 @@ function openDetail(l) {
 }
 .lc:active { transform: scale(0.99); }
 
-.lc-top {
+.lc-body {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 12px;
 }
+.lc-main { flex: 1; min-width: 0; }
+
 .lc-num {
+  margin-top: 4px;
   font-size: 11px;
   color: var(--text-tertiary);
   overflow: hidden;
@@ -536,7 +540,6 @@ function openDetail(l) {
   white-space: nowrap;
 }
 .lc-title {
-  margin-top: 4px;
   font-size: 15px;
   font-weight: 600;
   color: var(--text-primary);
@@ -569,17 +572,20 @@ function openDetail(l) {
   white-space: nowrap;
 }
 
-.lc-money {
+.lc-right {
+  flex: none;
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-top: 8px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 6px;
+  min-width: 76px;
 }
 .lc-rmb {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 700;
   color: var(--text-primary);
+  white-space: nowrap;
 }
 
 .lc-foot {
