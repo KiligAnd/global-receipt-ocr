@@ -189,9 +189,7 @@ body {
 }
 .btn-float {
   position: fixed;
-  bottom: 84px;
-  /* 直接贴右下角，不再用 left:50% + translate 计算，避免窄屏跑偏或落到中间 */
-  right: 16px;
+  /* 位置由组件按拖动结果写入 left/top，这里只保留尺寸与外观 */
   width: 52px;
   height: 52px;
   border-radius: 50%;
@@ -205,13 +203,15 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all var(--transition);
+  transition: box-shadow var(--transition);
+  /* 拖动时不触发页面滚动与长按选择 */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
-/* 宽屏时页面被限制在 420px 居中，按钮跟随容器右边缘，不贴到屏幕最外侧 */
-@media (min-width: 480px) {
-  .btn-float {
-    right: calc(50vw - 210px + 16px);
-  }
+.btn-float.dragging {
+  box-shadow: 0 8px 24px rgba(47, 107, 255, 0.5);
+  transform: scale(1.06);
 }
 .btn-float:active {
   transform: scale(0.93);

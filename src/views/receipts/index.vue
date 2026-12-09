@@ -10,6 +10,7 @@ import { api } from '@/services/api'
 import CountryPicker from '@/components/common/CountryPicker.vue'
 import ExpenseTypePicker from '@/components/common/ExpenseTypePicker.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
+import FloatAddButton from '@/components/common/FloatAddButton.vue'
 
 const router = useRouter()
 const receiptStore = useReceiptStore()
@@ -641,7 +642,7 @@ async function deleteActive() {
       </button>
     </div>
 
-    <button class="btn-float no-print" type="button" @click="router.push('/receipt/new')">+</button>
+    <FloatAddButton to="/receipt/new" />
 
     <!-- 详情弹层 -->
     <van-popup :show="!!active" round position="bottom" style="max-width:420px;left:50%;transform:translateX(-50%)" @update:show="active = null">

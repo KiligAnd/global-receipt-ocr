@@ -6,6 +6,7 @@ import { useExpenseListStore } from '@/stores/expenseList'
 import { useTripStore } from '@/stores/trip'
 import { api } from '@/services/api'
 import StatusBadge from '@/components/common/StatusBadge.vue'
+import FloatAddButton from '@/components/common/FloatAddButton.vue'
 
 const router = useRouter()
 const listStore = useExpenseListStore()
@@ -340,7 +341,7 @@ function openDetail(l) {
       </div>
     </div>
 
-    <button class="btn-float no-print" type="button" @click="router.push('/list/new')">+</button>
+    <FloatAddButton to="/list/new" />
 
     <!-- 筛选选择器 -->
     <van-action-sheet
