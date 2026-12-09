@@ -64,6 +64,31 @@ const tripOptions = computed(() => [
   ...tripStore.trips.map((t) => ({ text: t.title, value: t.id })),
 ])
 
+// 第一行两个筛选用紧凑按钮 + 底部选择器
+// 不用下拉菜单组件：它会把整条工具栏横向拉满，和下面一行按钮的视觉重量不一致
+const showStatusFilter = ref(false)
+const showTripFilter = ref(false)
+
+const statusLabel = computed(() => STATUS_OPTIONS.find((o) => o.value === status.value)?.text || '全部状态')
+const tripLabel = computed(() => tripOptions.value.find((o) => o.value === tripFilter.value)?.text || '不限行程')
+
+const statusActions = computed(() =>
+  STATUS_OPTIONS.map((o) => ({ name: o.value === status.value ? `${o.text} ✓` : o.text, value: o.value }))
+)
+const tripFilterActions = computed(() =>
+  tripOptions.value.map((o) => ({ name: o.value === tripFilter.value ? `${o.text} ✓` : o.text, value: o.value }))
+)
+
+function pickStatus(action) {
+  status.value = action.value
+  showStatusFilter.value = false
+}
+
+function pickTripFilter(action) {
+  tripFilter.value = action.value
+  showTripFilter.value = false
+}
+
 const tripNameOf = (id) => tripStore.trips.find((t) => t.id === id)?.title || ''
 
 // ===== 过滤（当前在本地过滤，数据量上来后可切到服务端查询参数）=====
@@ -447,11 +472,15 @@ async function deleteActive() {
 
 <template>
   <div class="page-body with-tab" :class="{ 'has-batch-bar': selectionMode }">
-    <!-- 第一行：状态 + 行程 -->
-    <van-dropdown-menu class="query-row" active-color="var(--primary)">
-      <van-dropdown-item v-model="status" :options="STATUS_OPTIONS" />
-      <van-dropdown-item v-model="tripFilter" :options="tripOptions" />
-    </van-dropdown-menu>
+    <!-- 第一行：状态 + 行程（紧凑选择按钮） -->
+    <div class="query-row1">
+      <button class="dd-btn" :class="{ active: status !== 'all' }" type="button" @click="showStatusFilter = true">
+        {{ statusLabel }}<span class="dd-arrow">▾</span>
+      </button>
+      <button class="dd-btn" :class="{ active: tripFilter !== 'all' }" type="button" @click="showTripFilter = true">
+        {{ tripLabel }}<span class="dd-arrow">▾</span>
+      </button>
+    </div>
 
     <!-- 第二行：日期 + 模糊查询 + 筛选 -->
     <div class="query-row2">
@@ -701,6 +730,22 @@ async function deleteActive() {
       @select="(a) => batchChangeType(a.key)"
     />
 
+    <!-- 状态 / 行程 选择器 -->
+    <van-action-sheet
+      v-model:show="showStatusFilter"
+      :actions="statusActions"
+      cancel-text="取消"
+      description="按票据状态筛选"
+      @select="pickStatus"
+    />
+    <van-action-sheet
+      v-model:show="showTripFilter"
+      :actions="tripFilterActions"
+      cancel-text="取消"
+      description="按所属行程筛选"
+      @select="pickTripFilter"
+    />
+
     <!-- 单张归入行程 -->
     <van-action-sheet
       v-model:show="tripSheetShow"
@@ -713,18 +758,37 @@ async function deleteActive() {
 
 <style scoped>
 /* ===== 顶部两行查询区 ===== */
-.query-row {
-  border-radius: var(--radius);
-  overflow: hidden;
+.query-row1 {
+  display: flex;
+  gap: 8px;
   margin-bottom: 8px;
-  box-shadow: var(--shadow-xs);
 }
-.query-row :deep(.van-dropdown-menu__bar) {
-  box-shadow: none;
-  height: 42px;
+.dd-btn {
+  height: 36px;
+  max-width: 56%;
+  padding: 0 12px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--text-primary);
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.query-row :deep(.van-dropdown-menu__title) {
-  font-size: 14px;
+.dd-btn.active {
+  color: var(--primary);
+  border-color: var(--primary);
+  background: var(--primary-light);
+}
+.dd-arrow {
+  flex: none;
+  font-size: 10px;
+  color: var(--text-tertiary);
 }
 
 .query-row2 {
