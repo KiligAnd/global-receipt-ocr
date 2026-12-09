@@ -176,14 +176,6 @@ function clearAllQuery() {
 }
 
 // ===== 展示辅助 =====
-const ZERO_DECIMAL = ['JPY', 'IDR', 'VND', 'KRW']
-
-function fmtForeign(value, cur) {
-  if (value == null) return '—'
-  const digits = ZERO_DECIMAL.includes(cur) ? 0 : 2
-  return Number(value).toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })
-}
-
 const fmtRmb = (value) => `¥${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
 // 卡片时间：保存状态看创建时间，已提交看提交时间，驳回/通过看审核时间
@@ -303,8 +295,6 @@ function openDetail(l) {
             <span class="dot">·</span>
           </template>
           <span>{{ l.itemCount }} 张票</span>
-          <span class="dot">·</span>
-          <span>{{ l.currency }}</span>
         </div>
 
         <div v-if="l.status === 'rejected'" class="lc-reject">
@@ -313,8 +303,6 @@ function openDetail(l) {
 
         <div class="lc-money">
           <span class="lc-rmb tnum">{{ fmtRmb(l.totalRmb) }}</span>
-          <span class="lc-fore tnum">{{ fmtForeign(l.totalForeign, l.currency) }} {{ l.currency }}</span>
-          <span v-if="l.rate" class="lc-rate">汇率 {{ l.rate }}</span>
         </div>
 
         <div class="lc-foot">
@@ -593,8 +581,6 @@ function openDetail(l) {
   font-weight: 700;
   color: var(--text-primary);
 }
-.lc-fore { font-size: 12px; color: var(--text-secondary); }
-.lc-rate { font-size: 11px; color: var(--text-tertiary); }
 
 .lc-foot {
   display: flex;
