@@ -56,19 +56,19 @@ async function submitReview() {
   }
 }
 
-// 收回审核：回到草稿继续修改
+// 收回审核：回到保存状态继续修改
 async function recallReview() {
   try {
     await showConfirmDialog({
       title: '收回审核？',
-      message: '收回后清单回到草稿，可继续修改后再提交。',
+      message: '收回后清单回到保存状态，可继续修改后再提交。',
       confirmButtonText: '收回',
       cancelButtonText: '取消',
     })
   } catch { return }
   try {
     list.value = await api.recallList(list.value.id)
-    showToast('已收回，清单回到草稿')
+    showToast('已收回，清单回到保存状态')
   } catch (e) {
     showToast(e.message || '收回失败')
   }
@@ -99,7 +99,7 @@ function exportDetail() {
   }, 1200)
 }
 
-// 删除：仅草稿/已驳回可删，删除后释放票据占用
+// 删除：仅保存状态/已驳回可删，删除后释放票据占用
 async function removeList() {
   try {
     await showConfirmDialog({
@@ -205,7 +205,7 @@ async function removeList() {
       </div>
 
       <div v-if="list.status === 'draft'" class="card no-print text-center text-secondary" style="padding:10px">
-        💡 草稿状态：票据已被本清单占用，但状态不变；删除清单即可释放
+        💡 保存状态：票据已被本清单占用，但状态不变；删除清单即可释放
       </div>
       <div v-else-if="list.status === 'pending_review'" class="card no-print text-center text-secondary" style="padding:10px">
         💡 待审核：财务审核通过后票据才会锁定为已使用

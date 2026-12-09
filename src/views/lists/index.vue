@@ -43,7 +43,7 @@ function runQuery() {
 // ===== 选项 =====
 const STATUS_OPTIONS = [
   { text: '全部状态', value: 'all' },
-  { text: '草稿', value: 'draft' },
+  { text: '保存', value: 'draft' },
   { text: '待审核', value: 'pending_review' },
   { text: '已驳回', value: 'rejected' },
   { text: '审核通过', value: 'approved' },
@@ -186,7 +186,7 @@ function fmtForeign(value, cur) {
 
 const fmtRmb = (value) => `¥${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
-// 卡片时间：草稿看创建时间，已提交看提交时间，驳回/通过看审核时间
+// 卡片时间：保存状态看创建时间，已提交看提交时间，驳回/通过看审核时间
 function cardTime(l) {
   const ts = l.status === 'draft'
     ? l.createdAt

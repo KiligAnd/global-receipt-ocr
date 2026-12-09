@@ -14,7 +14,7 @@ const MAP = {
   used: ['已使用', 'badge-gray'],
   failed: ['识别失败', 'badge-danger'],
   // 清单
-  draft: ['草稿', 'badge-gray'],
+  draft: ['保存', 'badge-gray'],
   pending_review: ['待审核', 'badge-warning'],
   approved: ['审核通过', 'badge-success'],
   rejected: ['已驳回', 'badge-danger'],

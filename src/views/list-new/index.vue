@@ -194,13 +194,13 @@ function buildPayload() {
   }
 }
 
-// 保存草稿：票据不锁定
+// 保存：票据不锁定
 async function saveDraft() {
   if (!title.value.trim()) return showToast('请填写清单标题')
   if (!items.value.length) return showToast('清单明细为空')
   try {
     const list = await listStore.createList(buildPayload())
-    showToast(`草稿已保存 ${list.num}`)
+    showToast(`已保存 ${list.num}`)
     router.replace(`/list/${list.id}`)
   } catch (e) {
     showToast(e.message || '保存失败')
@@ -381,7 +381,7 @@ function goBack() {
             共{{ items.length }}条 · 人民币合计 <strong class="tnum" style="color:var(--primary)">{{ fmtRmb(rmbTotal) }}</strong>
           </div>
           <div style="display:flex;gap:8px">
-            <button class="btn btn-outline btn-sm" style="padding:10px 16px" @click="saveDraft">保存草稿</button>
+            <button class="btn btn-outline btn-sm" style="padding:10px 16px" @click="saveDraft">保存</button>
             <button class="btn btn-primary btn-sm" style="padding:10px 16px" :disabled="submitting" @click="submitPrint">🖨️ 打印清单</button>
           </div>
         </div>
