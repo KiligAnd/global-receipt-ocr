@@ -41,18 +41,6 @@ function buildListStats() {
       .all().map((r) => [r.list_id, r.c])
   )
 
-  // 只统计最新一轮的意见，历史轮次不计入卡片
-  const opinionCounts = new Map(
-    db.prepare(`
-      SELECT list_id,
-             SUM(CASE WHEN level = 'block' THEN 1 ELSE 0 END) AS b,
-             SUM(CASE WHEN level = 'warn' THEN 1 ELSE 0 END) AS w
-      FROM review_opinions o
-      WHERE round = (SELECT MAX(round) FROM review_opinions WHERE list_id = o.list_id)
-      GROUP BY list_id
-    `).all().map((r) => [r.list_id, { blockCount: r.b || 0, warnCount: r.w || 0 }])
-  )
-
   // 最近一次驳回的原因
   const rejects = new Map(
     db.prepare(`
@@ -64,7 +52,6 @@ function buildListStats() {
 
   return (listId) => ({
     itemCount: itemCounts.get(listId) || 0,
-    ...(opinionCounts.get(listId) || {}),
     ...(rejects.get(listId) || {}),
   })
 }

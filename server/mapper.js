@@ -140,9 +140,7 @@ export function mapList(row, options = {}) {
     totalForeign: fromMinor(row.total_foreign, row.currency),
     totalRmb: rmbFromMinor(row.total_rmb),
     itemCount,
-    // 审核意见计数与驳回原因：列表卡片直接展示，不用进详情
-    blockCount: stats.blockCount || 0,
-    warnCount: stats.warnCount || 0,
+    // 业务员只需要知道驳回原因，审核意见计数只在财务端展示
     rejectReason: stats.rejectReason || null,
     rejectNote: stats.rejectNote || null,
     tripIds: trips.map((t) => t.id),

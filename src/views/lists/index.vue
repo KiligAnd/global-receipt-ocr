@@ -196,6 +196,19 @@ function fmtDateTime(ts) {
 
 const tripNames = (l) => (l.trips || []).map((t) => t.title).join('、')
 
+// 驳回原因：优先用财务填写的说明，其次用原因类别
+const REJECT_LABELS = {
+  amount_error: '金额有误',
+  duplicate: '重复票据',
+  missing_attachment: '缺附件',
+  wrong_type: '费用类型错误',
+  rate_abnormal: '汇率异常',
+  other: '其他',
+}
+function rejectText(l) {
+  return l.rejectNote || REJECT_LABELS[l.rejectReason] || '请查看详情'
+}
+
 // ===== 卡片操作 =====
 async function submitList(l) {
   try {
@@ -297,7 +310,7 @@ function openDetail(l) {
             <div class="lc-num tnum">{{ l.num }}</div>
 
             <div v-if="l.status === 'rejected'" class="lc-reject">
-              驳回：{{ l.rejectNote || '请查看详情' }}
+              驳回：{{ rejectText(l) }}
             </div>
           </div>
 
@@ -311,8 +324,6 @@ function openDetail(l) {
         <div class="lc-foot">
           <span class="lc-time">{{ cardTime(l) }}</span>
           <span class="lc-badges">
-            <span v-if="l.blockCount" class="badge badge-danger">阻断 {{ l.blockCount }}</span>
-            <span v-if="l.warnCount" class="badge badge-warning" style="margin-left:4px">关注 {{ l.warnCount }}</span>
             <button v-if="l.status === 'draft'" class="lc-btn" type="button" @click.stop="submitList(l)">提交审核</button>
             <button v-else-if="l.status === 'approved'" class="lc-btn" type="button" @click.stop="exportList(l)">导出</button>
             <button v-else-if="l.status === 'rejected'" class="lc-btn danger" type="button" @click.stop="openDetail(l)">去修改</button>
