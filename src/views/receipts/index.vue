@@ -612,10 +612,10 @@ async function deleteActive() {
           </div>
         </div>
 
-        <!-- 金额与状态固定在右侧，便于纵向扫读 -->
+        <!-- 状态在上、金额在下，纵向对齐 -->
         <div class="rc-right">
-          <span class="rc-amt">{{ rmbOf(r) }}</span>
           <StatusBadge :status="r.status" />
+          <span class="rc-amt">{{ rmbOf(r) }}</span>
         </div>
       </div>
 
