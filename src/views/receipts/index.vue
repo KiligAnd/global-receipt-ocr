@@ -1,35 +1,47 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { showToast, showConfirmDialog, showImagePreview } from 'vant'
 import { COUNTRIES } from '@/config/countries'
-import { EXPENSE_TYPES, typeInfo, typeActions } from '@/config/expenseTypes'
+import { typeInfo, typeActions } from '@/config/expenseTypes'
 import { useReceiptStore } from '@/stores/receipt'
 import { useTripStore } from '@/stores/trip'
 import { api } from '@/services/api'
 import CountryPicker from '@/components/common/CountryPicker.vue'
+import ExpenseTypePicker from '@/components/common/ExpenseTypePicker.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 
 const router = useRouter()
 const receiptStore = useReceiptStore()
 const tripStore = useTripStore()
 
-// ===== 顶部两行查询区 =====
-// 第一行：状态、行程；第二行：日期、模糊查询、筛选
+// ===== 顶部查询区 =====
+// 第一行：状态、行程；第二行：日期、模糊查询、查询按钮；第三行：国家、消费类型
 const status = ref('all')
 const tripFilter = ref('all')
-const keyword = ref('')
+
 const dateFrom = ref('')
 const dateTo = ref('')
+const keyword = ref('') // 输入框内容
+const appliedKeyword = ref('') // 点“查询”后才生效，避免边输边闪
 
-// 筛选弹层：国家 + 费用类型
+// 国家 + 费用类型（点开弹层，可输入搜索）
 const country = ref('')
 const types = ref([])
 
 const showDatePop = ref(false)
-const showFilterPop = ref(false)
+const showTypeFilter = ref(false)
 const countryPickerShow = ref(false)
 const dateDraft = reactive({ from: '', to: '' })
+
+// 输入框被清空时同步清掉已生效的查询词，避免列表还停在上一次结果
+watch(keyword, (v) => {
+  if (!v.trim()) appliedKeyword.value = ''
+})
+
+function runQuery() {
+  appliedKeyword.value = keyword.value.trim()
+}
 
 // 汇率台账：用于未入清单票据的人民币参考金额
 const rateMap = ref({})
@@ -91,7 +103,7 @@ function pickTripFilter(action) {
 const tripNameOf = (id) => tripStore.trips.find((t) => t.id === id)?.title || ''
 
 // ===== 过滤（当前在本地过滤，数据量上来后可切到服务端查询参数）=====
-const keywordLower = computed(() => keyword.value.trim().toLowerCase())
+const keywordLower = computed(() => appliedKeyword.value.toLowerCase())
 
 const filtered = computed(() => {
   return receiptStore.receipts.filter((r) => {
@@ -114,8 +126,12 @@ const filtered = computed(() => {
 })
 
 // ===== 筛选条件摘要 =====
-const filterCount = computed(() => (country.value ? 1 : 0) + (types.value.length ? 1 : 0))
 const hasAnyFilter = computed(() => !!country.value || !!types.value.length || !!dateFrom.value || !!dateTo.value)
+const typeLabel = computed(() => {
+  if (!types.value.length) return '全部类型'
+  if (types.value.length === 1) return typeInfo(types.value[0]).label
+  return `${types.value.length} 个类型`
+})
 const dateLabel = computed(() => {
   if (!dateFrom.value && !dateTo.value) return '日期'
   const short = (d) => (d ? d.slice(5) : '…')
@@ -481,14 +497,27 @@ async function deleteActive() {
       </button>
     </div>
 
-    <!-- 第二行：日期 + 模糊查询 + 筛选 -->
+    <!-- 第二行：日期 + 模糊查询 + 查询 -->
     <div class="query-row2">
       <button class="date-btn" :class="{ active: !!dateFrom || !!dateTo }" type="button" @click="openDatePop">
         <span class="date-ico">📅</span>{{ dateLabel }}
       </button>
-      <input v-model="keyword" class="search-input" placeholder="搜索商户 / 编号 / 票号">
-      <button class="filter-btn" :class="{ active: filterCount > 0 }" type="button" @click="showFilterPop = true">
-        筛选<span v-if="filterCount" class="filter-dot">{{ filterCount }}</span>
+      <input
+        v-model="keyword"
+        class="search-input"
+        placeholder="编号 / 商户 / 票号，如 20261209"
+        @keyup.enter="runQuery"
+      >
+      <button class="search-btn" type="button" @click="runQuery">查询</button>
+    </div>
+
+    <!-- 第三行：国家 + 消费类型（点开弹层，可输入搜索） -->
+    <div class="query-row3">
+      <button class="dd-btn" :class="{ active: !!country }" type="button" @click="countryPickerShow = true">
+        {{ country ? `${COUNTRIES[country].flag} ${COUNTRIES[country].name}` : '全部国家' }}<span class="dd-arrow">▾</span>
+      </button>
+      <button class="dd-btn" :class="{ active: types.length > 0 }" type="button" @click="showTypeFilter = true">
+        {{ typeLabel }}<span class="dd-arrow">▾</span>
       </button>
     </div>
 
@@ -680,36 +709,8 @@ async function deleteActive() {
       </div>
     </van-popup>
 
-    <!-- 筛选弹层：国家 + 费用类型 -->
-    <van-popup v-model:show="showFilterPop" round position="bottom" style="max-width:420px;left:50%;transform:translateX(-50%)">
-      <div class="pop-body">
-        <div class="pop-title">筛选</div>
-
-        <div class="pop-label">国家</div>
-        <button class="picker-input" type="button" @click="countryPickerShow = true">
-          {{ country ? `${COUNTRIES[country].flag} ${COUNTRIES[country].name}` : '全部国家' }}
-        </button>
-
-        <div class="pop-label" style="margin-top:14px">消费类型（可多选）</div>
-        <div class="type-grid">
-          <button
-            v-for="t in EXPENSE_TYPES"
-            :key="t.key"
-            class="type-chip"
-            :class="{ on: types.includes(t.key) }"
-            type="button"
-            @click="toggleType(t.key)"
-          >{{ t.icon }} {{ t.label }}</button>
-        </div>
-
-        <div style="display:flex;gap:10px;margin-top:18px">
-          <button class="btn btn-outline" style="flex:1" type="button" @click="resetFilters">重置</button>
-          <button class="btn btn-primary" style="flex:2" type="button" @click="showFilterPop = false">确定</button>
-        </div>
-      </div>
-    </van-popup>
-
     <CountryPicker v-model:show="countryPickerShow" v-model="country" />
+    <ExpenseTypePicker v-model:show="showTypeFilter" v-model="types" />
 
     <!-- 批量归入行程 -->
     <van-action-sheet
@@ -796,8 +797,14 @@ async function deleteActive() {
   align-items: center;
   margin-bottom: 6px;
 }
+.query-row3 {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
 .date-btn,
-.filter-btn {
+.search-btn {
   flex: none;
   height: 36px;
   padding: 0 12px;
@@ -811,24 +818,17 @@ async function deleteActive() {
   gap: 4px;
   cursor: pointer;
 }
-.date-btn.active,
-.filter-btn.active {
+.search-btn {
+  color: var(--primary);
+  border-color: var(--primary);
+  font-weight: 600;
+}
+.date-btn.active {
   color: var(--primary);
   border-color: var(--primary);
   background: var(--primary-light);
 }
 .date-ico { font-size: 13px; }
-.filter-dot {
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 8px;
-  background: var(--primary);
-  color: #fff;
-  font-size: 10px;
-  line-height: 16px;
-  text-align: center;
-}
 .search-input {
   flex: 1;
   min-width: 0;
@@ -1104,39 +1104,8 @@ async function deleteActive() {
 /* ===== 弹层通用 ===== */
 .pop-body { padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); }
 .pop-title { font-size: 16px; font-weight: 600; margin-bottom: 14px; }
-.pop-label { font-size: 12px; color: var(--text-secondary); margin-bottom: 8px; }
 .quick-row { display: flex; gap: 8px; margin-bottom: 12px; }
 .date-row { display: flex; align-items: center; gap: 8px; }
 .date-sep { font-size: 12px; color: var(--text-secondary); }
-.type-grid { display: flex; flex-wrap: wrap; gap: 8px; }
-.type-chip {
-  height: 32px;
-  padding: 0 12px;
-  border: 1px solid var(--border-light);
-  border-radius: 16px;
-  background: var(--card);
-  color: var(--text-secondary);
-  font-size: 12px;
-  cursor: pointer;
-}
-.type-chip.on {
-  border-color: var(--primary);
-  background: var(--primary-light);
-  color: var(--primary);
-}
 .has-batch-bar { padding-bottom: 132px; }
-
-/* 兼容已有选择型输入框样式 */
-.picker-input {
-  width: 100%;
-  height: 40px;
-  padding: 0 12px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius);
-  background: var(--card);
-  color: var(--text-primary);
-  font-size: 14px;
-  text-align: left;
-  cursor: pointer;
-}
 </style>
