@@ -1,12 +1,13 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { showToast } from 'vant'
+import { showConfirmDialog, showToast } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import { EXPENSE_TYPES, typeInfo, typeActions } from '@/config/expenseTypes'
 import CountryPicker from '@/components/common/CountryPicker.vue'
-import { api } from '@/services/api'
+import { api, ERP_MODE } from '@/services/api'
 import { useReceiptStore } from '@/stores/receipt'
+import { isPdfUrl } from '@/utils/image'
 
 const route = useRoute()
 const router = useRouter()
@@ -29,6 +30,10 @@ const segUrls = computed(() => {
   return r?.imageUrl ? [r.imageUrl] : []
 })
 const firstUrl = computed(() => segUrls.value[0] || null)
+// 原图地址没有扩展名，PDF 要靠 MIME 判断
+const isPdfSeg = (i, url) =>
+  receipt.value?.imageMimes?.[i] === 'application/pdf' || isPdfUrl(url)
+const isPdfFirst = computed(() => isPdfSeg(0, firstUrl.value))
 const showSegViewer = ref(false)
 
 // 可编辑表单：金额三列中的票级金额；purpose/remark 由业务员填写（接口恒为空）
@@ -42,6 +47,8 @@ const form = reactive({
   country: '',
   expenseType: 'other',
 })
+const typePickerShow = ref(false)
+const canConfirm = computed(() => !ERP_MODE || ['pending', 'confirmed'].includes(receipt.value?.status))
 const reRecognizing = ref(false)
 const submitting = ref(false)
 const showTypePicker = ref(false)
@@ -331,10 +338,39 @@ async function confirmReceipt() {
   if (!form.desc.trim()) return showToast('请填写消费明细')
   if (!Number.isFinite(total) || total <= 0) return showToast('请填写正确的总价')
   if (!form.date) return showToast('请选择日期')
-  if (!form.country) return showToast('请选择出差国家')
+  if (!ERP_MODE && !form.country) return showToast('请选择出差国家')
+  if (ERP_MODE && !form.expenseType) return showToast('请选择消费类型')
+  if (ERP_MODE && !canConfirm.value) return showToast('当前票据还未识别完成，暂不能确认')
   if (submitting.value) return
   submitting.value = true
   try {
+    if (ERP_MODE) {
+      await api.updateReceipt(receipt.value.id, {
+        billDate: form.date,
+        description: form.desc.trim(),
+        expenseType: form.expenseType,
+        currency: receipt.value.currency,
+        total,
+      })
+      let res
+      try {
+        res = await api.confirmReceiptV2(receipt.value.id)
+      } catch (e) {
+        if (e.code !== 'DUPLICATE_WARNING') throw e
+        const force = await showConfirmDialog({
+          title: '疑似重复票据',
+          message: `与 ${e.details?.hitReceiptNum || '已有票据'} 重复，仍要确认吗？`,
+          confirmButtonText: '仍要确认',
+        }).then(() => true).catch(() => false)
+        if (!force) return
+        res = await api.confirmReceiptV2(receipt.value.id, { force: true })
+      }
+      receiptStore.applyReceipt(res.receipt)
+      receiptStore.confirmId = null
+      showToast(res.duplicate?.flagged ? `已确认，已标记重复：${res.duplicate.refNum}` : `核算成功！票据编号 ${res.receipt.num}`)
+      setTimeout(() => router.replace('/receipts'), 900)
+      return
+    }
     const confirmed = await api.confirmReceipt(receipt.value.id, {
       date: form.date,
       desc: form.desc.trim(),
@@ -387,7 +423,8 @@ async function confirmReceipt() {
           :style="segUrls.length > 1 ? 'cursor:pointer' : ''"
           @click="segUrls.length > 1 && (showSegViewer = true)"
         >
-          <img v-if="firstUrl" :src="firstUrl" style="width:100%;height:100%;object-fit:cover" alt="">
+          <img v-if="firstUrl && !isPdfFirst" :src="firstUrl" style="width:100%;height:100%;object-fit:cover" alt="">
+          <span v-else-if="firstUrl">📄</span>
           <span v-else>🧾</span>
           <span v-if="segUrls.length > 1" class="seg-badge">分段×{{ segUrls.length }}</span>
         </div>
@@ -480,7 +517,15 @@ async function confirmReceipt() {
           <label class="form-label">消费明细 *</label>
           <input v-model="form.desc" class="form-input" placeholder="商家名称 + 消费内容">
         </div>
-
+        <div v-if="ERP_MODE" class="form-group">
+          <label class="form-label">消费类型 *</label>
+          <input
+            class="form-input picker-input"
+            readonly
+            :value="typeLabel"
+            @click="typePickerShow = true"
+          >
+        </div>
         <div class="srow">
           <div class="form-group">
             <label class="form-label">
@@ -509,8 +554,8 @@ async function confirmReceipt() {
         </div>
       </div>
 
-      <!-- 明细（展示态卡片 + 底部抽屉编辑） -->
-      <div class="card fade-up d2">
+      <!-- 明细（展示态卡片 + 底部抽屉编辑）；ERP 契约暂不落明细行 -->
+      <div v-if="!ERP_MODE" class="card fade-up d2">
         <div class="card-title">📋 识别明细（{{ editableDetails.length }}项）</div>
 
         <!-- 明细合计与票面总额不一致时才提示，正常情况不占空间 -->
@@ -576,12 +621,23 @@ async function confirmReceipt() {
       </div>
 
       <div class="upload-actions fade-up d2">
-        <button class="btn btn-outline" :disabled="reRecognizing" @click="reRecognize">
+        <div v-if="ERP_MODE && !canConfirm" style="width:100%;font-size:12px;color:var(--warning);margin-bottom:8px">
+          票据还在识别中，识别完成转为待确认后才能核算
+        </div>
+        <button v-if="!ERP_MODE" class="btn btn-outline" :disabled="reRecognizing" @click="reRecognize">
           {{ reRecognizing ? '识别中…' : '重新识别' }}
         </button>
-        <button class="btn btn-primary" :disabled="submitting" @click="confirmReceipt">确认并核算</button>
+        <button class="btn btn-primary" :disabled="submitting || !canConfirm" @click="confirmReceipt">确认并核算</button>
       </div>
     </div>
+
+    <van-action-sheet
+      v-model:show="typePickerShow"
+      description="选择消费类型"
+      :actions="typeActions"
+      cancel-text="取消"
+      @select="(a) => { form.expenseType = a.key; typePickerShow = false }"
+    />
 
     <!-- 明细编辑抽屉（Bottom Sheet） -->
     <van-popup v-model:show="showEditSheet" position="bottom" round style="max-width:420px;left:50%;transform:translateX(-50%)">
@@ -640,7 +696,8 @@ async function confirmReceipt() {
         </div>
         <div class="sv-scroll">
           <div v-for="(u, i) in segUrls" :key="i" class="sv-item">
-            <img :src="u" :alt="`分段${i + 1}`">
+            <img v-if="!isPdfSeg(i, u)" :src="u" :alt="`分段${i + 1}`">
+            <div v-else class="sv-pdf">📄<span>PDF 第{{ i + 1 }}段</span></div>
             <span class="sv-idx">第{{ i + 1 }}段</span>
           </div>
         </div>
@@ -769,5 +826,12 @@ async function confirmReceipt() {
 .sv-scroll { display: flex; gap: 10px; overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 4px; }
 .sv-item { position: relative; flex: 0 0 auto; }
 .sv-item img { width: 150px; display: block; border-radius: var(--radius-sm); border: 1px solid var(--border-light); }
+.sv-pdf {
+  width: 150px; height: 200px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border-light); background: var(--bg-page);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 6px; font-size: 30px; color: var(--text-secondary);
+}
+.sv-pdf span { font-size: 11px; }
 .sv-idx { position: absolute; left: 6px; bottom: 6px; background: rgba(0, 0, 0, 0.55); color: #fff; font-size: 10px; border-radius: 4px; padding: 1px 6px; }
 </style>

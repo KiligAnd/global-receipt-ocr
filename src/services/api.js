@@ -1,6 +1,35 @@
 // 统一API客户端：{success, data, error} 契约
 // 产品化：JWT注入、401自动登出跳登录页
+// ERP 模式：VITE_API_BASE 指向 BIP 网关；不填则走同源 / vite proxy
+import {
+  listToView,
+  newRequestId,
+  normalizeApiError,
+  receiptToView,
+  toErpExpenseType,
+  toMinor,
+  tripToView,
+} from './contract'
+
 const TOKEN_KEY = 'ocr_token'
+const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
+// ERP 模式：票据、行程、清单都走 BIP 网关（本地由 BFF 代管令牌）
+export const ERP_MODE = import.meta.env.VITE_ERP_MODE === '1'
+
+let currencyDigits = null
+
+// 金额精度取 BIP 币种表，取不到时按 contract 内置表兜底
+async function ensureCurrencyDigits() {
+  if (currencyDigits) return currencyDigits
+  currencyDigits = {}
+  try {
+    const list = await request('/api/meta/currencies')
+    for (const c of list || []) currencyDigits[c.code] = c.moneyDigit
+  } catch {
+    /* 字典不可用时用内置精度 */
+  }
+  return currencyDigits
+}
 
 export const authStorage = {
   get: () => localStorage.getItem(TOKEN_KEY),
@@ -14,19 +43,22 @@ function gotoLogin() {
   }
 }
 
-async function request(path, { method = 'GET', body, timeout } = {}) {
+async function request(path, { method = 'GET', body, timeout, ifMatch } = {}) {
   const ctrl = new AbortController()
   const timer = timeout ? setTimeout(() => ctrl.abort(), timeout) : null
   const token = authStorage.get()
   const headers = {}
-  if (body) headers['Content-Type'] = 'application/json'
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData
+  if (body && !isFormData) headers['Content-Type'] = 'application/json'
   if (token) headers['Authorization'] = `Bearer ${token}`
+  if (method !== 'GET' && method !== 'HEAD') headers['X-Request-Id'] = newRequestId()
+  if (ifMatch != null) headers['If-Match'] = String(ifMatch)
   let res
   try {
-    res = await fetch(path, {
+    res = await fetch(`${API_BASE}${path}`, {
       method,
       headers,
-      body: body ? JSON.stringify(body) : undefined,
+      body: body ? (isFormData ? body : JSON.stringify(body)) : undefined,
       signal: ctrl.signal,
     })
   } catch (e) {
@@ -46,11 +78,7 @@ async function request(path, { method = 'GET', body, timeout } = {}) {
   }
   if (!res.ok || !json || json.success === false) {
     // 带上业务错误码与附加数据，页面据此决定是提示还是弹重复票据对比
-    const err = new Error((json && json.error) || `请求失败(${res.status})`)
-    err.status = res.status
-    err.code = json && json.code
-    err.data = json && json.data
-    throw err
+    throw normalizeApiError(json, res.status)
   }
   return json.data
 }
@@ -89,20 +117,40 @@ export const api = {
   tenantCreateUser: (email) => request('/api/tenant/users', { method: 'POST', body: { email } }),
 
   // ===== 本地BFF：票据 =====
-  listReceipts: (query = '') => request(`/api/receipts${query}`),
-  getReceipt: (id) => request(`/api/receipts/${id}`),
+  listReceipts: async (query = '') => {
+    if (!ERP_MODE) return request(`/api/receipts${query}`)
+    const digits = await ensureCurrencyDigits()
+    const page = await request('/api/receipts?page=1&pageSize=200')
+    return (page?.items || []).map((r) => receiptToView(r, digits))
+  },
+  getReceipt: async (id) => {
+    const d = await request(`/api/receipts/${id}`)
+    return ERP_MODE ? receiptToView(d, await ensureCurrencyDigits()) : d
+  },
+  me: () => request('/api/me'),
   // 识别管线（上传即入库）：暂存queued → 逐张识别 → 确认核算（each=true每张一票）
   stageReceipts: (data) => request('/api/receipts/stage', { method: 'POST', body: data, timeout: 60000 }),
   recognizeReceipt: (id) => request(`/api/receipts/${id}/recognize`, { method: 'POST', body: {}, timeout: 60000 }),
-  retryReceipt: (id) => request(`/api/receipts/${id}/retry`, { method: 'POST', body: {} }),
+  retryReceipt: async (id) => {
+    const d = await request(`/api/receipts/${id}/retry`, { method: 'POST', body: {} })
+    return ERP_MODE ? receiptToView(d, await ensureCurrencyDigits()) : d
+  },
   confirmReceipt: (id, data) => request(`/api/receipts/${id}/confirm`, { method: 'PUT', body: data }),
   receiptDuplicates: (id) => request(`/api/receipts/${id}/duplicates`),
   batchConfirmReceipts: (ids, payload = {}) =>
     request('/api/receipts/batch-confirm', { method: 'POST', body: { ids, ...payload } }),
   batchExpenseType: (ids, expenseType) =>
     request('/api/receipts/batch-expense-type', { method: 'POST', body: { ids, expenseType } }),
-  deleteReceipt: (id) => request(`/api/receipts/${id}`, { method: 'DELETE' }),
-  deleteReceipts: (ids) => request('/api/receipts', { method: 'DELETE', body: { ids } }),
+  // ERP 契约单张与批量共用一个删除接口，页面不用区分
+  deleteReceipt: (id) =>
+    ERP_MODE
+      ? request('/api/receipts/delete', { method: 'POST', body: { ids: [id] } })
+      : request(`/api/receipts/${id}`, { method: 'DELETE' }),
+  deleteReceipts: (ids) =>
+    ERP_MODE
+      ? request('/api/receipts/delete', { method: 'POST', body: { ids } })
+      : request('/api/receipts', { method: 'DELETE', body: { ids } }),
+  receiptHistory: (id) => request(`/api/receipts/${id}/history`),
 
   // 批量上传：立即返回批次号，识别在服务端队列执行，可离开页面
   createBatch: (data) => request('/api/batches', { method: 'POST', body: data, timeout: 120000 }),
@@ -110,13 +158,41 @@ export const api = {
   retryBatch: (batchNo) => request(`/api/batches/${batchNo}/retry`, { method: 'POST', body: {} }),
 
   // ===== 本地BFF：清单 =====
-  listLists: (summary = false) => request(`/api/lists${summary ? '?summary=1' : ''}`),
-  getList: (id) => request(`/api/lists/${id}`),
-  createList: (data) => request('/api/lists', { method: 'POST', body: data }),
+  listLists: async (summary = false) => {
+    if (!ERP_MODE) return request(`/api/lists${summary ? '?summary=1' : ''}`)
+    const page = await request('/api/lists?page=1&pageSize=100')
+    return (page?.items || []).map(listToView)
+  },
+  getList: async (id) => {
+    const d = await request(`/api/lists/${id}`)
+    return ERP_MODE ? listToView(d) : d
+  },
+  createList: async (data) => {
+    if (!ERP_MODE) return request('/api/lists', { method: 'POST', body: data })
+    // 页面按明细传 items，ERP 契约只收票据 ID；网关同路径判重，新建走 /create
+    const payload = {
+      title: data.title,
+      tripId: data.tripId || (Array.isArray(data.tripIds) && data.tripIds.length ? data.tripIds[0] : null),
+      receiptIds: data.receiptIds || (data.items || []).map((it) => it.receiptId).filter(Boolean),
+    }
+    const d = await request('/api/lists/create', { method: 'POST', body: payload })
+    return listToView(d)
+  },
+  updateList: async (id, data, ifMatch) => {
+    if (!ERP_MODE) return request(`/api/lists/${id}`, { method: 'PUT', body: data, ifMatch })
+    const payload = {
+      title: data.title,
+      receiptIds: data.receiptIds || (data.items || []).map((it) => it.receiptId).filter(Boolean),
+    }
+    const qs = ifMatch != null ? `?ifMatch=${ifMatch}` : ''
+    const d = await request(`/api/lists/${id}/update${qs}`, { method: 'PUT', body: payload, ifMatch })
+    return listToView(d)
+  },
   printList: (id) => request(`/api/lists/${id}/print`, { method: 'POST', body: {} }),
   submitList: (id) => request(`/api/lists/${id}/submit`, { method: 'POST', body: {} }),
   recallList: (id) => request(`/api/lists/${id}/recall`, { method: 'POST', body: {} }),
-  deleteList: (id) => request(`/api/lists/${id}`, { method: 'DELETE' }),
+  deleteList: (id) =>
+    request(ERP_MODE ? `/api/lists/${id}/delete` : `/api/lists/${id}`, { method: 'DELETE' }),
   listExports: (id) => request(`/api/lists/${id}/exports`),
   // BIP 推送与收回：一次推送 = n 张账单 + 1 张报销单
   pushListBip: (id) => request(`/api/lists/${id}/push-bip`, { method: 'POST', body: {}, timeout: 120000 }),
@@ -126,13 +202,54 @@ export const api = {
   listExportUrl: (id) => `/api/lists/${id}/export`,
 
   // ===== 本地BFF：行程 =====
-  listTrips: () => request('/api/trips'),
-  getTrip: (id) => request(`/api/trips/${id}`),
-  createTrip: (data) => request('/api/trips', { method: 'POST', body: data }),
-  updateTrip: (id, data) => request(`/api/trips/${id}`, { method: 'PUT', body: data }),
-  archiveTrip: (id) => request(`/api/trips/${id}/archive`, { method: 'POST', body: {} }),
-  deleteTrip: (id) => request(`/api/trips/${id}`, { method: 'DELETE' }),
-  addTripReceipts: (id, receiptIds) => request(`/api/trips/${id}/receipts`, { method: 'POST', body: { receiptIds } }),
+  listTrips: async () => {
+    if (!ERP_MODE) return request('/api/trips')
+    const digits = await ensureCurrencyDigits()
+    const page = await request('/api/trips?page=1&pageSize=100')
+    return (page?.items || []).map((t) => tripToView(t, digits))
+  },
+  getTrip: async (id) => {
+    const d = await request(`/api/trips/${id}`)
+    return ERP_MODE ? tripToView(d, await ensureCurrencyDigits()) : d
+  },
+  createTrip: async (data) => {
+    if (!ERP_MODE) return request('/api/trips', { method: 'POST', body: data })
+    // 页面按单个国家录入，ERP 契约收国家数组
+    const payload = {
+      title: data.title,
+      purpose: data.purpose,
+      dateFrom: data.dateFrom,
+      dateTo: data.dateTo,
+      countries: data.countries || (data.country ? [data.country] : []),
+    }
+    const d = await request('/api/trips/create', { method: 'POST', body: payload })
+    return tripToView(d, await ensureCurrencyDigits())
+  },
+  updateTrip: async (id, data) => {
+    if (!ERP_MODE) return request(`/api/trips/${id}`, { method: 'PUT', body: data })
+    const payload = {
+      title: data.title,
+      purpose: data.purpose,
+      dateFrom: data.dateFrom,
+      dateTo: data.dateTo,
+      countries: data.countries || (data.country ? [data.country] : []),
+    }
+    const d = await request(`/api/trips/${id}/update`, { method: 'PUT', body: payload })
+    return tripToView(d, await ensureCurrencyDigits())
+  },
+  archiveTrip: async (id) => {
+    const d = await request(`/api/trips/${id}/archive`, { method: 'POST', body: {} })
+    return ERP_MODE ? tripToView(d, await ensureCurrencyDigits()) : d
+  },
+  deleteTrip: (id) => request(ERP_MODE ? `/api/trips/${id}/delete` : `/api/trips/${id}`, { method: 'DELETE' }),
+  // ERP 契约没有批量归集接口，逐张调用归集
+  addTripReceipts: async (id, receiptIds) => {
+    if (!ERP_MODE) return request(`/api/trips/${id}/receipts`, { method: 'POST', body: { receiptIds } })
+    for (const receiptId of receiptIds) {
+      await request(`/api/receipts/${receiptId}/trip`, { method: 'PUT', body: { tripId: id } })
+    }
+    return { movedFrom: [] }
+  },
   removeTripReceipt: (id, receiptId) => request(`/api/trips/${id}/receipts/${receiptId}`, { method: 'DELETE' }),
 
   // ===== 本地BFF：财务审核 =====
@@ -148,4 +265,64 @@ export const api = {
   // OCR识别（服务端落图+带token转发8080；失败降级mock仅在服务端OCR_MOCK=1时）
   recognize: (data) => request('/api/ocr/recognize', { method: 'POST', body: data, timeout: 60000 }),
   resetDemo: () => request('/api/reset-demo', { method: 'POST', body: {} }),
+
+  // ===== V1.4 / ERP 契约（逐步替换上面的本地 BFF 方法） =====
+  // 已定：消费类型 6 类、报销单类型 3 个、清单支持多币种
+  metaConsumeTypes: () => request('/api/meta/expense-types'),
+  metaReimburseTypes: () => request('/api/meta/reimburse-types'),
+  metaCurrencies: () => request('/api/meta/currencies'),
+  metaCountries: () => request('/api/meta/countries'),
+
+  // 上传：file 为 File/Blob，country 必填（后端据此关联币种与提示词）
+  uploadReceipt: async (file, { country, fileName = 'receipt.jpg', requestId } = {}) => {
+    const form = new FormData()
+    form.append('file', file, fileName)
+    form.append('country', country)
+    if (requestId) form.append('requestId', requestId)
+    const d = await request('/api/receipts/upload', { method: 'POST', body: form, timeout: 60000 })
+    return ERP_MODE ? receiptToView(d?.receipt || d, await ensureCurrencyDigits()) : d
+  },
+  // 编辑只开放 PENDING/CONFIRMED；金额按最小单位回传
+  updateReceipt: async (id, data, ifMatch) => {
+    const digits = await ensureCurrencyDigits()
+    const currency = data.currency || 'CNY'
+    const body = { ...data }
+    if (body.total != null) {
+      body.totalAmount = toMinor(body.total, currency, digits[currency])
+      delete body.total
+    }
+    if (body.expenseType) body.expenseType = toErpExpenseType(body.expenseType)
+    const qs = ERP_MODE && ifMatch != null ? `?ifMatch=${ifMatch}` : ''
+    const d = await request(`/api/receipts/${id}${qs}`, { method: 'PUT', body, ifMatch })
+    return ERP_MODE ? receiptToView(d, digits) : d
+  },
+  confirmReceiptV2: async (id, data = {}, ifMatch) => {
+    // 网关会丢弃自定义请求头，幂等键与版本号同时走查询参数
+    const params = []
+    if (ERP_MODE) params.push(`requestId=${encodeURIComponent(newRequestId())}`)
+    if (ERP_MODE && ifMatch != null) params.push(`ifMatch=${ifMatch}`)
+    const qs = params.length ? `?${params.join('&')}` : ''
+    const d = await request(`/api/receipts/${id}/confirm${qs}`, { method: 'POST', body: data, ifMatch })
+    if (!ERP_MODE) return d
+    const digits = await ensureCurrencyDigits()
+    return { ...d, receipt: receiptToView(d?.receipt, digits) }
+  },
+  splitReceipt: (id, pageIndexes) =>
+    request(`/api/receipts/${id}/split`, { method: 'POST', body: { pageIndexes } }),
+  mergeReceipts: (id, sourceIds) =>
+    request(`/api/receipts/${id}/merge`, { method: 'POST', body: { sourceIds } }),
+  assignReceiptTrip: (id, tripId) =>
+    request(`/api/receipts/${id}/trip`, { method: 'PUT', body: { tripId } }),
+
+  pushList: (id, data, ifMatch) =>
+    request(`/api/lists/${id}/push${ERP_MODE && ifMatch != null ? `?ifMatch=${ifMatch}` : ''}`, {
+      method: 'POST',
+      body: data,
+      ifMatch,
+      timeout: 60000,
+    }),
+  listPushStatus: (id) => request(`/api/lists/${id}/push-status`),
+  listAiCheck: (id) => request(`/api/lists/${id}/ai-check`),
+  listRates: (currency, date) =>
+    request(`/api/rates?currency=${encodeURIComponent(currency)}${date ? `&date=${date}` : ''}`),
 }

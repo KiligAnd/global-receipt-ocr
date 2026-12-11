@@ -6,9 +6,10 @@ import { COUNTRIES } from '@/config/countries'
 import CountryPicker from '@/components/common/CountryPicker.vue'
 import { typeInfo, typeActions } from '@/config/expenseTypes'
 import {
-  fileToCompressedDataUrl, fileToDataUrl, isAcceptedFile, isPdfDataUrl, isPdfFile, MAX_UPLOAD_BYTES,
+  dataUrlToBlob, fileToCompressedDataUrl, fileToDataUrl, isAcceptedFile, isPdfDataUrl, isPdfFile,
+  isPdfUrl, MAX_UPLOAD_BYTES, stitchDataUrls,
 } from '@/utils/image'
-import { api } from '@/services/api'
+import { api, ERP_MODE } from '@/services/api'
 import { useReceiptStore } from '@/stores/receipt'
 
 const router = useRouter()
@@ -33,7 +34,6 @@ async function onPickImage(e) {
   const files = Array.from(e.target.files || [])
   e.target.value = '' // 允许重复选择同一文件
   if (!files.length) return
-
   const picked = []
   for (const file of files) {
     if (!isAcceptedFile(file)) {
@@ -87,6 +87,17 @@ async function startRecognize() {
   if (!images.value.length || recognizing.value) return
   recognizing.value = true
   try {
+    if (ERP_MODE) {
+      const blob = await buildUploadBlob()
+      const receipt = await api.uploadReceipt(blob, {
+        country: country.value,
+        fileName: `receipt-${Date.now()}.jpg`,
+      })
+      receiptStore.applyReceipt(receipt)
+      showToast(`已上传，编号 ${receipt.num}`)
+      router.replace('/receipts')
+      return
+    }
     let receipt = staged.value
     if (!receipt) {
       const d = await api.stageReceipts({ images: images.value, country: country.value, type: type.value, each: false })
@@ -103,6 +114,13 @@ async function startRecognize() {
   } finally {
     recognizing.value = false
   }
+}
+
+// ERP 上传只收单文件：多段票据先在客户端纵向拼接
+async function buildUploadBlob() {
+  if (images.value.length === 1) return dataUrlToBlob(images.value[0])
+  if (images.value.some(isPdfUrl)) throw new Error('PDF 不支持分段拼接，请单张上传')
+  return stitchDataUrls(images.value)
 }
 </script>
 
@@ -165,7 +183,12 @@ async function startRecognize() {
 
       <div class="form-hint">未选国家或消费类型也没关系，识别结果会以票面为准自动更正。</div>
 
-      <button class="btn btn-primary btn-lg" :disabled="!images.length" @click="startRecognize">🔍 开始识别</button>
+      <div v-if="ERP_MODE" class="upload-hint" style="padding:0 2px 10px">
+        上传后票据进入“识别中”，识别服务接入后自动转为“待确认”
+      </div>
+      <button class="btn btn-primary btn-lg" :disabled="!images.length" @click="startRecognize">
+        {{ ERP_MODE ? '⬆️ 上传票据' : '🔍 开始识别' }}
+      </button>
     </div>
 
     <CountryPicker v-model:show="countryPickerShow" v-model="country" />
@@ -182,7 +205,8 @@ async function startRecognize() {
     <div v-if="recognizing" class="scan-mask">
       <div class="scan-card">
         <div class="scan-img">
-          <img v-if="images[0]" :src="images[0]" alt="">
+          <img v-if="images[0] && !isPdfUrl(images[0])" :src="images[0]" alt="">
+          <div v-else-if="images[0]" class="ph">📄</div>
           <div v-else class="ph">🧾</div>
           <div class="scan-line"></div>
         </div>
@@ -208,6 +232,13 @@ async function startRecognize() {
   width: 84px; height: 84px; object-fit: cover; display: block;
   border-radius: var(--radius-sm); border: 1px solid var(--border-light);
 }
+.pdf-thumb {
+  width: 84px; height: 84px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border-light); background: var(--bg-page);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 2px; font-size: 24px; color: var(--text-secondary);
+}
+.pdf-thumb span { font-size: 10px; letter-spacing: 1px; }
 .seg-idx {
   position: absolute; left: 4px; bottom: 4px;
   width: 17px; height: 17px; border-radius: 50%;

@@ -130,7 +130,7 @@ export function mapList(row, options = {}) {
   const stats = options.stats || {}
 
   const items = summary ? [] : db.prepare(`
-    SELECT i.*, r.merchant, r.invoice_no, r.description AS receipt_desc
+    SELECT i.*, r.num AS receipt_num, r.merchant, r.invoice_no, r.description AS receipt_desc
     FROM expense_items i
     JOIN receipts r ON r.id = i.receipt_id
     WHERE i.list_id = ? ORDER BY i.seq
@@ -172,6 +172,7 @@ export function mapList(row, options = {}) {
     trips: trips.map((t) => ({ id: t.id, num: t.num, title: t.title })),
     items: items.map((i) => ({
       receiptId: i.receipt_id,
+      receiptNum: i.receipt_num,
       num: i.id,
       date: i.bill_date,
       desc: i.description,

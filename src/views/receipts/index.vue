@@ -4,9 +4,10 @@ import { useRouter } from 'vue-router'
 import { showToast, showConfirmDialog, showImagePreview } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import { typeInfo, typeActions } from '@/config/expenseTypes'
+import { isPdfUrl } from '@/utils/image'
 import { useReceiptStore } from '@/stores/receipt'
 import { useTripStore } from '@/stores/trip'
-import { api } from '@/services/api'
+import { api, ERP_MODE } from '@/services/api'
 import MultiSelectPicker from '@/components/common/MultiSelectPicker.vue'
 import ExpenseTypePicker from '@/components/common/ExpenseTypePicker.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
@@ -46,6 +47,12 @@ const DAY_PICKER_MAX = new Date(2035, 11, 31)
 // 输入框被清空时同步清掉已生效的查询词，避免列表还停在上一次结果
 watch(keyword, (v) => {
   if (!v.trim()) appliedKeyword.value = ''
+})
+
+onMounted(() => {
+  receiptStore.fetchReceipts(true)
+  // ERP 模式行程接口未上线，不拉本地演示数据，避免和 BIP 票据混在一起
+  if (!ERP_MODE) tripStore.fetchTrips()
 })
 
 function runQuery() {
@@ -176,6 +183,68 @@ function openDatePop() {
   showDatePop.value = true
 }
 
+// ===== 修改留痕：点开再拉，避免每次打开详情都查库 =====
+const historyVisible = ref(false)
+const historyItems = ref([])
+const historyLoading = ref(false)
+const ACTION_LABEL = {
+  CREATE: '创建', UPDATE: '修改', CONFIRM: '确认', DELETE: '删除', RETRY: '重新识别', DUP_MARK: '重复标记',
+  ASSIGN_TRIP: '归入行程', REMOVE_TRIP: '移出行程',
+}
+const FIELD_LABEL = {
+  BILL_DATE: '日期', MERCHANT: '商户名称', DESCRIPTION: '消费明细', INVOICE_NO: '发票号码',
+  INVOICE_CODE: '发票代码', EXPENSE_TYPE: '消费类型', CURRENCY: '币种', UNIT_PRICE: '单价',
+  QUANTITY: '数量', TOTAL_AMOUNT: '总价', RECEIPT_STATUS: '状态', DUP_FLAG: '重复标记',
+}
+async function toggleHistory() {
+  if (historyVisible.value) {
+    historyVisible.value = false
+    return
+  }
+  historyVisible.value = true
+  if (!active.value) return
+  historyLoading.value = true
+  try {
+    historyItems.value = await api.receiptHistory(active.value.id)
+  } catch (e) {
+    showToast(e.message || '修改记录加载失败')
+  } finally {
+    historyLoading.value = false
+  }
+}
+function fmtTs(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  return isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false })
+}
+
+// 识别失败重试：引擎未接入时后端会明确返回未配置
+const retrying = ref(false)
+async function retryActive() {
+  if (!active.value || retrying.value) return
+  retrying.value = true
+  try {
+    const updated = await api.retryReceipt(active.value.id)
+    receiptStore.applyReceipt(updated)
+    active.value = updated
+    showToast('已提交重新识别')
+  } catch (e) {
+    showToast(e.message || '重试失败')
+  } finally {
+    retrying.value = false
+  }
+}
+
+// 原图地址没有扩展名，PDF 要靠 MIME 判断
+const isPdfReceipt = (r) => r?.imageMime === 'application/pdf' || isPdfUrl(r?.imageUrl)
+
+function gotoConfirm() {
+  if (!active.value) return
+  receiptStore.startConfirm(active.value.id)
+  active.value = null
+  router.push(`/receipt/confirm?id=${receiptStore.confirmId}`)
+}
+
 function applyDate() {
   if (dateDraft.from && dateDraft.to && dateDraft.from > dateDraft.to) {
     return showToast('开始日期不能晚于结束日期')
@@ -260,6 +329,8 @@ const active = ref(null)
 
 function openDetail(r) {
   active.value = r
+  historyVisible.value = false
+  historyItems.value = []
 }
 
 function previewActiveImage() {
@@ -267,7 +338,11 @@ function previewActiveImage() {
   if (!r) return
   const images = (Array.isArray(r.imageUrls) && r.imageUrls.length) ? r.imageUrls : (r.imageUrl ? [r.imageUrl] : [])
   if (!images.length) return
-  showImagePreview({ images, startPosition: 0 })
+  if (isPdfReceipt(r)) return window.open(images[0], '_blank')
+  showImagePreview({
+    images: images.filter((u, i) => !(r?.imageMimes?.[i] === 'application/pdf' || isPdfUrl(u))),
+    startPosition: 0,
+  })
 }
 
 const REVIEW_BADGES = {
@@ -507,7 +582,13 @@ async function deleteActive() {
   }).then(async () => {
     deleting.value = true
     try {
-      await api.deleteReceipt(active.value.id)
+      const res = await api.deleteReceipt(active.value.id)
+      // 后端可能因已入清单而跳过，跳过时保留页面数据并提示原因
+      if (ERP_MODE && res && res.deleted === 0) {
+        showToast(res.items?.[0]?.message || '删除失败')
+        await receiptStore.fetchReceipts(true)
+        return
+      }
       receiptStore.removeReceipt(active.value.id)
       active.value = null
       showToast('已删除')
@@ -589,7 +670,8 @@ async function deleteActive() {
         @touchcancel="cancelPress"
       >
         <div class="rc-thumb">
-          <img v-if="r.imageUrl" :src="r.imageUrl" alt="">
+          <img v-if="r.imageUrl && !isPdfReceipt(r)" :src="r.imageUrl" alt="">
+          <span v-else-if="r.imageUrl">📄</span>
           <span v-else>🧾</span>
           <span v-if="selectionMode" class="rc-check" :class="{ on: selectedIds.includes(r.id) }">
             {{ selectedIds.includes(r.id) ? '✓' : '' }}
@@ -622,7 +704,6 @@ async function deleteActive() {
             </button>
           </div>
         </div>
-
         <!-- 状态在上、金额在下，纵向对齐 -->
         <div class="rc-right">
           <StatusBadge :status="r.status" />
@@ -670,8 +751,11 @@ async function deleteActive() {
           class="detail-img"
           @click="previewActiveImage"
         >
-          <img :src="active.imageUrl" alt="">
-          <span class="detail-img-tip">🔍 点击放大</span>
+          <img v-if="!isPdfReceipt(active)" :src="active.imageUrl" style="width:100%;height:100%;object-fit:cover;display:block" alt="">
+          <div v-else style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:30px;color:var(--text-secondary)">
+            📄<span style="font-size:12px">PDF 票据，点击打开</span>
+          </div>
+          <span style="position:absolute;right:8px;bottom:8px;font-size:11px;color:#fff;background:rgba(0,0,0,.45);padding:2px 8px;border-radius:10px">{{ isPdfReceipt(active) ? '打开 PDF' : '🔍 点击放大' }}</span>
         </div>
 
         <div class="detail-row"><span class="dl">日期</span><span class="dv">{{ dash(active.date) }}</span></div>
@@ -735,14 +819,48 @@ async function deleteActive() {
         >{{ retryingId === active.id ? '提交中…' : '🔄 重试识别' }}</button>
 
         <button
+          v-if="active.status === 'pending' || active.status === 'confirmed'"
+          class="btn btn-primary no-print" style="width:100%;margin-top:16px" type="button"
+          @click="gotoConfirm"
+        >确认核算</button>
+        <button
+          v-if="!ERP_MODE"
           class="btn btn-outline no-print" style="width:100%;margin-top:16px" type="button"
           :disabled="assigning" @click="openTripSheet"
         >🧳 {{ active.tripId ? '更换行程 / 移出' : '归入行程' }}</button>
+        <button
+          v-if="active.status === 'failed'"
+          class="btn btn-outline no-print" style="width:100%;margin-top:10px" type="button"
+          :disabled="retrying" @click="retryActive"
+        >🔄 {{ retrying ? '提交中...' : '重新识别' }}</button>
         <button
           v-if="active.status !== 'used'"
           class="btn btn-outline no-print" style="width:100%;margin-top:10px;color:var(--danger);border-color:var(--danger)" type="button"
           :disabled="deleting" @click="deleteActive"
         >🗑️ 删除票据</button>
+
+        <!-- 修改留痕：谁在什么时候改了哪个字段 -->
+        <button
+          v-if="ERP_MODE"
+          class="btn btn-outline no-print" style="width:100%;margin-top:10px" type="button"
+          @click="toggleHistory"
+        >🕘 {{ historyVisible ? '收起修改记录' : '查看修改记录' }}</button>
+        <div v-if="historyVisible" style="margin-top:8px;font-size:12px">
+          <div v-if="historyLoading" style="color:var(--text-secondary)">加载中...</div>
+          <div v-else-if="!historyItems.length" style="color:var(--text-secondary)">暂无记录</div>
+          <div
+            v-for="h in historyItems"
+            :key="h.id"
+            style="padding:7px 0;border-bottom:1px solid var(--border-light)"
+          >
+            <div style="color:var(--text-secondary)">
+              {{ fmtTs(h.logTs) }} · {{ ACTION_LABEL[h.actionType] || h.actionType }}
+            </div>
+            <div v-if="h.fieldName">
+              {{ FIELD_LABEL[h.fieldName] || h.fieldName }}：{{ h.beforeValue || '空' }} → {{ h.afterValue || '空' }}
+            </div>
+          </div>
+        </div>
       </div>
     </van-popup>
 

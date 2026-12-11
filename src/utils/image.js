@@ -10,6 +10,10 @@ export function isPdfDataUrl(dataUrl) {
   return String(dataUrl || '').startsWith('data:application/pdf')
 }
 
+// 图片地址可能是 /api/files/xxx，没有扩展名，PDF 只能靠 dataURL 或 MIME 判断
+export const isPdfUrl = (url) =>
+  /^data:application\/pdf/i.test(url || '') || /\.pdf(?:[?#]|$)/i.test(url || '')
+
 // 是否支持的文件：优先看 MIME，拿不到时按扩展名兜底（部分安卓浏览器 type 为空）
 export function isAcceptedFile(file) {
   if (ACCEPTED_MIME.includes(file.type)) return true
@@ -108,4 +112,39 @@ export function fileToCompressedWithHash(file, maxSide = 1280, quality = 0.85) {
     }
     reader.readAsDataURL(file)
   })
+}
+
+// 多段票据纵向拼接成一张图：ERP 上传接口只收单个文件
+export function stitchDataUrls(dataUrls) {
+  const load = (url) =>
+    new Promise((resolve, reject) => {
+      const img = new Image()
+      img.onerror = () => reject(new Error('图片解析失败，无法拼接'))
+      img.onload = () => resolve(img)
+      img.src = url
+    })
+  return Promise.all(dataUrls.map(load)).then((imgs) => {
+    const width = Math.max(...imgs.map((i) => i.width))
+    const height = imgs.reduce((sum, i) => sum + i.height, 0)
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    let top = 0
+    for (const img of imgs) {
+      ctx.drawImage(img, Math.round((width - img.width) / 2), top)
+      top += img.height
+    }
+    return new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9))
+  })
+}
+
+// dataURL 转 Blob：ERP 上传接口收 multipart 文件，不能直接传 dataURL
+export function dataUrlToBlob(dataUrl) {
+  const [head, body] = String(dataUrl).split(',')
+  const mime = /data:([^;]+)/.exec(head)?.[1] || 'application/octet-stream'
+  const binary = atob(body)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return new Blob([bytes], { type: mime })
 }

@@ -5,7 +5,7 @@ import { showToast } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import CountryPicker from '@/components/common/CountryPicker.vue'
 import { typeInfo, typeActions } from '@/config/expenseTypes'
-import { fileToCompressedWithHash, isAcceptedFile, isPdfDataUrl, MAX_UPLOAD_BYTES } from '@/utils/image'
+import { fileToCompressedWithHash, isAcceptedFile, isPdfDataUrl, isPdfFile, MAX_UPLOAD_BYTES } from '@/utils/image'
 import { api } from '@/services/api'
 import { useReceiptStore } from '@/stores/receipt'
 
@@ -31,7 +31,9 @@ let timer = null
 const cur = computed(() => COUNTRIES[country.value])
 const typeLabel = computed(() => (type.value ? `${typeInfo(type.value).icon} ${typeInfo(type.value).label}` : '未选择（识别后自动判定）'))
 const percent = computed(() =>
-  progress.value.total ? Math.round((progress.value.done / progress.value.total) * 100) : 0
+  progress.value.total
+    ? Math.round(((progress.value.done + progress.value.failed) / progress.value.total) * 100)
+    : 0
 )
 
 // 多选/追加上传（可多次选择累计，超限截断提示）
@@ -39,14 +41,17 @@ async function onPickImage(e) {
   const files = Array.from(e.target.files || [])
   e.target.value = '' // 允许重复选择同一文件
   if (!files.length) return
+  const supported = files.filter((f) => f.type.startsWith('image/') || isPdfFile(f))
+  if (!supported.length) return showToast('仅支持 JPG / PNG / PDF')
+  if (supported.length !== files.length) showToast('已忽略不支持的文件，仅支持 JPG / PNG / PDF')
 
   const remain = BATCH_LIMIT - images.value.length
   if (remain <= 0) return showToast(`批量上限：最多${BATCH_LIMIT}张`)
-  if (files.length > remain) showToast(`超出上限已截取前${remain}张（最多${BATCH_LIMIT}张）`)
+  if (supported.length > remain) showToast(`超出上限已截取前${remain}张（最多${BATCH_LIMIT}张）`)
 
   // 逐个校验格式与大小，不符合的直接跳过并提示，避免整批提交时才失败
   const picked = []
-  for (const file of files.slice(0, remain)) {
+  for (const file of supported.slice(0, remain)) {
     if (!isAcceptedFile(file)) {
       showToast(`${file.name} 格式不支持（仅 jpg / png / bmp / pdf）`)
       continue
@@ -58,7 +63,6 @@ async function onPickImage(e) {
     picked.push(file)
   }
   if (!picked.length) return
-
   const results = await Promise.all(picked.map((f) => fileToCompressedWithHash(f, 1280, 0.85)))
   images.value.push(...results)
   showToast(`已添加${results.length}张（共${images.value.length}张）`)
@@ -271,6 +275,13 @@ function resetBatch() {
   width: 84px; height: 84px; object-fit: cover; display: block;
   border-radius: var(--radius-sm); border: 1px solid var(--border-light);
 }
+.pdf-thumb {
+  width: 84px; height: 84px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border-light); background: var(--bg-page);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 2px; font-size: 24px; color: var(--text-secondary);
+}
+.pdf-thumb span { font-size: 10px; letter-spacing: 1px; }
 .seg-idx {
   position: absolute; left: 4px; bottom: 4px;
   width: 17px; height: 17px; border-radius: 50%;

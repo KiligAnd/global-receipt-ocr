@@ -64,7 +64,7 @@ export function buildExportXml(list, options = {}) {
       cell(it.currency || list.currency),
       cell(it.rate, 'Number'),
       cell(it.rmb, 'Number'),
-      cell(it.num),
+      cell(it.receiptNum || it.invoiceNo || it.num),
       cell(it.remark || ''),
     ]))
   })

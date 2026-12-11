@@ -340,7 +340,6 @@ function openDetail(l) {
             <span class="lc-rmb tnum">{{ fmtRmb(l.totalRmb) }}</span>
           </div>
         </div>
-
         <div class="lc-foot">
           <span class="lc-time">{{ cardTime(l) }}</span>
           <span class="lc-badges">
