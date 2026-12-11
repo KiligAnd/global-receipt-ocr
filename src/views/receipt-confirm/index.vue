@@ -241,8 +241,6 @@ const sumOf = (key) => editableDetails.value.reduce((sum, d) => {
   return Number.isFinite(v) ? sum + v : sum
 }, 0)
 
-const detailsNet = computed(() => round2(sumOf('netAmount')))
-const detailsTax = computed(() => round2(sumOf('taxAmount')))
 const detailsGross = computed(() => round2(sumOf('amount')))
 // 明细合计与票面总额的差额（允许 0.01 分位舍入，超过才提示核对）
 const grossDiff = computed(() => {
@@ -252,9 +250,6 @@ const grossDiff = computed(() => {
   return round2(total - detailsGross.value)
 })
 const grossDiffVisible = computed(() => grossDiff.value != null && Math.abs(grossDiff.value) > 0.01)
-const grossDiffIsRounding = computed(() =>
-  grossDiff.value != null && grossDiff.value !== 0 && Math.abs(grossDiff.value) <= 0.01
-)
 
 // 票级税额差额：正常 0 或 ±0.01，超过 0.01 后端已在 warnings 里提示人工核对
 const taxDiff = computed(() => {
@@ -534,29 +529,13 @@ async function confirmReceipt() {
         </div>
       </div>
 
-      <!-- 明细（三列金额 + 展示态卡片 + 底部抽屉编辑） -->
+      <!-- 明细（展示态卡片 + 底部抽屉编辑） -->
       <div class="card fade-up d2">
         <div class="card-title">📋 识别明细（{{ editableDetails.length }}项）</div>
 
-        <div class="sum-row">
-          <div class="sum-item">
-            <div class="sum-label">金额（不含税）</div>
-            <div class="sum-value tnum">{{ fmtAmt(detailsNet) }}</div>
-          </div>
-          <div class="sum-item">
-            <div class="sum-label">税额</div>
-            <div class="sum-value tnum">{{ fmtAmt(detailsTax) }}</div>
-          </div>
-          <div class="sum-item">
-            <div class="sum-label">价税合计</div>
-            <div class="sum-value tnum strong">{{ fmtAmt(detailsGross) }}</div>
-          </div>
-        </div>
+        <!-- 明细合计与票面总额不一致时才提示，正常情况不占空间 -->
         <div v-if="grossDiffVisible" class="diff-note">
           明细价税合计与票面总额相差 {{ grossDiff }}，请核对是否有遗漏明细
-        </div>
-        <div v-else-if="grossDiffIsRounding" class="rounding-note">
-          明细价税合计与票面总额相差 {{ grossDiff }}，属分位舍入差
         </div>
 
         <div v-for="(d, i) in editableDetails" :key="i" class="mi-row">
@@ -730,29 +709,14 @@ async function confirmReceipt() {
 .evidence { font-size: 11px; color: var(--text-tertiary); margin-top: 4px; line-height: 1.5; }
 .type-diff { font-size: 11px; color: #b45309; margin-top: 4px; line-height: 1.5; }
 
-/* 明细三列合计 */
-.sum-row {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-  padding: 10px 0 12px;
-  border-bottom: 1px dashed var(--border-light);
-}
-.sum-label { font-size: 11px; color: var(--text-tertiary); }
-.sum-value { font-size: 14px; font-weight: 600; margin-top: 2px; }
-.sum-value.strong { color: var(--primary); }
+/* 明细合计与票面总额不一致时的提示 */
 .diff-note {
   font-size: 11px;
   color: #b45309;
   background: #fff7e6;
   border-radius: 6px;
   padding: 6px 8px;
-  margin-top: 8px;
-}
-.rounding-note {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  margin-top: 8px;
+  margin-bottom: 4px;
 }
 
 /* 明细行卡片（展示态） */
