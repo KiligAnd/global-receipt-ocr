@@ -1,3 +1,31 @@
+// 上传约束（与识别接口口径一致：jpg/jpeg/png/bmp/pdf，单文件≤10MB）
+export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+const ACCEPTED_MIME = ['image/jpeg', 'image/jpg', 'image/png', 'image/bmp', 'application/pdf']
+
+export function isPdfFile(file) {
+  return file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '')
+}
+
+export function isPdfDataUrl(dataUrl) {
+  return String(dataUrl || '').startsWith('data:application/pdf')
+}
+
+// 是否支持的文件：优先看 MIME，拿不到时按扩展名兜底（部分安卓浏览器 type 为空）
+export function isAcceptedFile(file) {
+  if (ACCEPTED_MIME.includes(file.type)) return true
+  return /\.(jpe?g|png|bmp|pdf)$/i.test(file.name || '')
+}
+
+// 原样读成 dataURL：PDF 不能走 canvas 压缩，只能原样上传
+export function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('读取文件失败'))
+    reader.onload = () => resolve(reader.result)
+    reader.readAsDataURL(file)
+  })
+}
+
 // 图片压缩为dataURL（控制传给识别API的体积，同时避免localStorage超限）
 export function fileToCompressedDataUrl(file, maxSide = 1280, quality = 0.85) {
   return new Promise((resolve, reject) => {
@@ -5,7 +33,7 @@ export function fileToCompressedDataUrl(file, maxSide = 1280, quality = 0.85) {
     reader.onerror = () => reject(new Error('读取文件失败'))
     reader.onload = () => {
       const img = new Image()
-      img.onerror = () => resolve(reader.result) // 无法解码时退回原图
+      img.onerror = () => resolve(reader.result) // 无法解码时退回原图（PDF 走这里）
       img.onload = () => {
         try {
           const scale = Math.min(1, maxSide / Math.max(img.width, img.height))

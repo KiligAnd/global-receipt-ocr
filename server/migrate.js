@@ -342,14 +342,47 @@ function backfillReceiptDetails(db) {
   })()
 }
 
+// v4：新识别接口扩展字段（税号/支付方式/手写备注/用途备注/字段证据等）
+// 只加列不改旧列，历史数据保持为空即可，确认页遇到空值显示“—”
+function applyV4(db) {
+  const addColumn = (table, column, type) => {
+    if (columnsOf(db, table).has(column)) return
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`)
+  }
+
+  for (const [column, type] of [
+    ['merchant_zh', 'TEXT'], ['receipt_num', 'TEXT'], ['date_raw', 'TEXT'],
+    ['tax_id', 'TEXT'], ['tax_id_type', 'TEXT'], ['tax_id_valid', 'INTEGER'],
+    ['payment_method', 'TEXT'], ['handwritten_notes', 'TEXT'],
+    ['purpose', 'TEXT'], ['remark', 'TEXT'],
+    ['tax_source', 'TEXT'], ['tax_rounding_diff', 'REAL'], ['tax_info', 'TEXT'],
+    ['document_type', 'TEXT'],
+    ['country_confidence', 'TEXT'], ['country_evidence', 'TEXT'],
+    ['expense_type_ocr', 'TEXT'], ['expense_type_selected', 'TEXT'], ['expense_type_confidence', 'TEXT'],
+  ]) {
+    addColumn('receipts', column, type)
+  }
+
+  db.prepare('INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+    .run(4, 'v4-recognition-fields', Date.now())
+  db.pragma('user_version = 4')
+}
+
 export function migrateIfNeeded(db, { dataDir, uploadDir }) {
   const version = db.pragma('user_version', { simple: true })
-  if (version >= 3) return { fresh: false, migrated: false }
+  if (version >= 4) return { fresh: false, migrated: false }
 
-  // 已经是 v2 的库：只补 BIP 字段与新表
+  // 已经是 v3 的库：只补识别扩展字段
+  if (version >= 3) {
+    applyV4(db)
+    return { fresh: false, migrated: true, toVersion: 4 }
+  }
+
+  // 已经是 v2 的库：补 BIP 字段后再补识别字段
   if (version >= 2) {
     applyV3(db)
-    return { fresh: false, migrated: true, toVersion: 3 }
+    applyV4(db)
+    return { fresh: false, migrated: true, toVersion: 4 }
   }
 
   const hasOld = tableExists(db, 'receipts') && columnsOf(db, 'receipts').has('total_price')
@@ -360,7 +393,8 @@ export function migrateIfNeeded(db, { dataDir, uploadDir }) {
     db.prepare('INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
       .run(2, 'init-v2', Date.now())
     applyV3(db)
-    return { fresh: true, migrated: true, toVersion: 3 }
+    applyV4(db)
+    return { fresh: true, migrated: true, toVersion: 4 }
   }
 
   // 旧库：先落盘 WAL，保证备份文件包含最新数据
@@ -407,5 +441,6 @@ export function migrateIfNeeded(db, { dataDir, uploadDir }) {
   }
 
   applyV3(db)
+  applyV4(db)
   return { fresh: false, migrated: true, expect }
 }

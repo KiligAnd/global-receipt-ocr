@@ -1,7 +1,7 @@
 import express from 'express'
 import {
-  FEE_TYPE_CODE, SEGMENT_LIMIT, MOCK_ENABLED, mockOcr,
-  parseDataUrl, saveImage, loadImage, callExtract,
+  FEE_TYPE_CODE, SEGMENT_LIMIT, MOCK_ENABLED, API_MODE, mockOcr,
+  parseDataUrl, saveImage, loadImage, callOcr,
 } from '../ocr-core.js'
 
 const router = express.Router()
@@ -47,11 +47,13 @@ router.post('/recognize', async (req, res) => {
     }
 
     // 2. 真实识别（带登录态；401直接透传要求重登录；其余失败在mock模式下才降级）
+    // 新接口只需一个文件、不传国家与费用类型；老接口仍要求国家与费用类型
     let ocr = null
     let extractError = null
-    if (country && FEE_TYPE_CODE[type]) {
+    const canCall = API_MODE === 'voucher' ? files.length === 1 : !!(country && FEE_TYPE_CODE[type])
+    if (canCall) {
       try {
-        ocr = await callExtract(files, type, country, currency, req.header('authorization'))
+        ocr = await callOcr(files, { type, country, currency, token: req.header('authorization') })
       } catch (e) {
         extractError = e
       }

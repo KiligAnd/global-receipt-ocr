@@ -4,9 +4,13 @@
 
 import { randomUUID } from 'node:crypto'
 import { db, insertWithNum } from './db.js'
-import { callExtract, loadImage, mockOcr, MOCK_ENABLED } from './ocr-core.js'
+import { callOcr, loadImage, mockOcr, MOCK_ENABLED } from './ocr-core.js'
 import { toMinor } from './money.js'
 import { mapReceipt } from './mapper.js'
+import { COUNTRIES } from '../src/config/countries.js'
+
+// 识别服务可能给出的费用类型（小写词表，与库内取值一致）
+const EXPENSE_TYPES = ['lodging', 'meal', 'transport', 'material', 'communication', 'living', 'other']
 
 // 失败重试的退避间隔（毫秒）：5s / 15s / 30s
 const RETRY_DELAYS = [5000, 15000, 30000]
@@ -25,6 +29,11 @@ export function userFacingError(error) {
   if (/超时|timeout|aborted/i.test(msg)) return { code: 'TIMEOUT', text: '识别服务繁忙，稍后自动重试', retry: true }
   if (/未返回总金额/.test(msg)) return { code: 'NO_AMOUNT', text: '未能识别金额，请手工录入', retry: false }
   if (/未返回票据|不是票据|无法识别/.test(msg)) return { code: 'NOT_RECEIPT', text: '这张图看不清或不是票据，请重拍', retry: false }
+  // 文件本身的问题重试也不会好，直接把后端文案给业务员看
+  if (/PDF页数超出上限/.test(msg)) return { code: 'PDF_TOO_MANY_PAGES', text: msg, retry: false }
+  if (/仅支持|不支持/.test(msg) && /格式/.test(msg)) return { code: 'UNSUPPORTED_FORMAT', text: msg, retry: false }
+  if (/文件解析失败|加密/.test(msg)) return { code: 'DOC_PARSE_FAILED', text: msg, retry: false }
+  if (/Required part 'file'/.test(msg)) return { code: 'BAD_REQUEST', text: '识别请求参数异常，请稍后重试', retry: false }
   if (/响应异常|错误\(5|502|503/.test(msg)) return { code: 'SERVICE_DOWN', text: '识别服务暂不可用，稍后自动重试', retry: true }
   return { code: 'OCR_FAILED', text: msg || '识别失败，请稍后重试', retry: true }
 }
@@ -73,21 +82,81 @@ function resolveCurrency(candidate, fallback) {
   return exists ? code : fallback
 }
 
+// 识别出的国家可能不在册（清单展示依赖 COUNTRIES 字典），不在册就退回暂存值
+function resolveCountry(candidate, fallback) {
+  if (!candidate) return fallback
+  const code = String(candidate).toUpperCase()
+  return COUNTRIES[code] ? code : fallback
+}
+
+// 费用类型只认小写词表，其它值一律退回暂存值
+function resolveExpenseType(candidate, fallback) {
+  if (!candidate) return fallback
+  const key = String(candidate).toLowerCase()
+  return EXPENSE_TYPES.includes(key) ? key : fallback
+}
+
 function normalizeDate(value) {
   return /^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) ? String(value) : null
 }
 
+// 明细同步到 receipt_details：BIP 推送读的是这张表，不能只留 receipts.details 的快照
+// 明细在确认前可反复编辑，这里整组覆盖最简单也最不容易残留脏行
+export function replaceReceiptDetails(receiptId, details, currency) {
+  db.prepare('DELETE FROM receipt_details WHERE receipt_id = ?').run(receiptId)
+  if (!Array.isArray(details) || !details.length) return
+
+  const ins = db.prepare(`
+    INSERT INTO receipt_details
+      (id, receipt_id, line_no, name, quantity, unit, unit_price_minor, amount_minor, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `)
+  details.forEach((d, index) => {
+    // 价税合计：接口已算好就直接用；只有净额与税额时两者相加（允许手工行缺金额）
+    const amount = d.amount ?? (
+      d.netAmount == null && d.taxAmount == null
+        ? null
+        : Number(d.netAmount || 0) + Number(d.taxAmount || 0)
+    )
+    ins.run(
+      randomUUID(), receiptId, index + 1, String(d.name || ''),
+      d.quantity == null ? null : Number(d.quantity), d.unit || null,
+      toMinor(d.unitPrice, currency), toMinor(amount, currency), Date.now(),
+    )
+  })
+}
+
 // 把一张票的识别结果写入票据行
-function writeInvoice(receiptId, invoice, ocr, currency) {
+// 国家/币种/费用类型以识别结果为准，识别为空时回退暂存时业务员选的值
+function writeInvoice(receiptId, invoice, ocr, ctx) {
   db.prepare(`
     UPDATE receipts SET
       status = 'pending',
+      country = ?,
       currency = ?,
+      expense_type = ?,
       bill_date = ?,
+      date_raw = ?,
       merchant = ?,
+      merchant_zh = ?,
       description = ?,
       unit_price = ?,
+      quantity = ?,
       total_amount = ?,
+      tax_amount = ?,
+      tax_source = ?,
+      tax_rounding_diff = ?,
+      tax_info = ?,
+      invoice_no = ?,
+      receipt_num = ?,
+      tax_id = ?,
+      tax_id_type = ?,
+      tax_id_valid = ?,
+      payment_method = ?,
+      handwritten_notes = ?,
+      purpose = ?,
+      remark = ?,
+      document_type = ?,
       details = ?,
       confidence_doc = ?,
       confidence_score = ?,
@@ -95,17 +164,42 @@ function writeInvoice(receiptId, invoice, ocr, currency) {
       confidence_fields = ?,
       review_status = ?,
       warnings = ?,
+      country_confidence = ?,
+      country_evidence = ?,
+      expense_type_ocr = ?,
+      expense_type_selected = ?,
+      expense_type_confidence = ?,
       fail_reason = NULL,
       recognized_at = ?,
       updated_at = ?
     WHERE id = ?
   `).run(
-    currency,
+    ctx.country,
+    ctx.currency,
+    ctx.expenseType,
     normalizeDate(invoice.date),
+    invoice.dateRaw || null,
     invoice.merchantName || null,
+    invoice.merchantNameZh || null,
     invoice.description || '',
-    toMinor(invoice.unitPrice, currency),
-    toMinor(invoice.total, currency),
+    toMinor(invoice.unitPrice, ctx.currency),
+    invoice.quantity ?? null,
+    toMinor(invoice.total, ctx.currency),
+    toMinor(invoice.taxAmount, ctx.currency),
+    invoice.taxSource || null,
+    invoice.taxRoundingDiff ?? null,
+    invoice.taxInfo ? JSON.stringify(invoice.taxInfo) : null,
+    invoice.invoiceNo || null,
+    invoice.receiptNum || null,
+    invoice.taxId || null,
+    invoice.taxIdType || null,
+    // null 表示该国没有公开校验算法，不能写成 0（0 会被当成校验失败）
+    invoice.taxIdValid == null ? null : (invoice.taxIdValid ? 1 : 0),
+    invoice.paymentMethod || null,
+    invoice.handwrittenNotes && invoice.handwrittenNotes.length ? JSON.stringify(invoice.handwrittenNotes) : null,
+    invoice.purpose || null,
+    invoice.remark || null,
+    ocr.documentType || null,
     invoice.details && invoice.details.length ? JSON.stringify(invoice.details) : null,
     ocr.confidenceLevel || null,
     ocr.confidenceScore == null ? null : Math.round(ocr.confidenceScore),
@@ -113,15 +207,22 @@ function writeInvoice(receiptId, invoice, ocr, currency) {
     ocr.fields ? JSON.stringify(ocr.fields) : null,
     ocr.reviewStatus || null,
     ocr.warnings && ocr.warnings.length ? JSON.stringify(ocr.warnings) : null,
+    ocr.countryConfidence || null,
+    ocr.countryEvidence && ocr.countryEvidence.length ? JSON.stringify(ocr.countryEvidence) : null,
+    ocr.expenseType || null,
+    ctx.expenseTypeSelected,
+    ocr.expenseTypeConfidence || null,
     Date.now(),
     Date.now(),
     receiptId,
   )
+
+  replaceReceiptDetails(receiptId, invoice.details, ctx.currency)
 }
 
 // 多票拆分：一张图识别出多张票时，其余按张建独立记录并共享同一原图
 // 原图不复制文件，只在 receipt_images 里各存一行引用，删除时按引用计数清理
-function splitExtraInvoices(row, ocr, currency) {
+function splitExtraInvoices(row, ocr, ctx) {
   if (ocr.invoices.length <= 1) return []
 
   const images = imagesOf(row.id)
@@ -134,7 +235,7 @@ function splitExtraInvoices(row, ocr, currency) {
         INSERT INTO receipts (id, num, owner_id, batch_id, country, currency, expense_type,
           status, parent_receipt_id, split_index, created_at, updated_at)
         VALUES (?, ?, ?, NULL, ?, ?, ?, 'pending', ?, ?, ?, ?)
-      `).run(childId, num, row.owner_id, row.country, currency, row.expense_type,
+      `).run(childId, num, row.owner_id, ctx.country, ctx.currency, ctx.expenseType,
         row.id, i, Date.now(), Date.now())
       return db.prepare('SELECT * FROM receipts WHERE id = ?').get(childId)
     })
@@ -148,7 +249,7 @@ function splitExtraInvoices(row, ocr, currency) {
       insImage.run(randomUUID(), childId, img.seq, img.file_name, img.mime, img.size_bytes, img.sha256, Date.now())
     }
 
-    writeInvoice(childId, invoice, ocr, currency)
+    writeInvoice(childId, invoice, ocr, ctx)
     created.push(child)
   }
   return created
@@ -190,7 +291,13 @@ export async function recognizeOne(receiptId, options = {}) {
   let ocr = null
   try {
     const files = images.map((img) => loadImage(`/uploads/${img.file_name}`))
-    ocr = await callExtract(files, row.expense_type, row.country, row.currency, options.token)
+    // 新接口单文件、不传国家与费用类型；多段拼接走老接口（由 callOcr 内部判定）
+    ocr = await callOcr(files, {
+      type: row.expense_type,
+      country: row.country,
+      currency: row.currency,
+      token: options.token,
+    })
     saveOcrRun(row.id, attempt, 'success', Date.now() - started, null, ocr.raw)
   } catch (e) {
     const error = userFacingError(e)
@@ -231,8 +338,17 @@ export async function recognizeOne(receiptId, options = {}) {
   // 成功：先写主票据，再按需要拆分
   const primary = ocr.invoices[0]
   const currency = resolveCurrency(ocr.currency, row.currency)
-  writeInvoice(row.id, primary, ocr, currency)
-  const splits = splitExtraInvoices(row, ocr, currency)
+  const country = resolveCountry(ocr.country, row.country)
+  const expenseType = resolveExpenseType(ocr.expenseType, row.expense_type)
+  const ctx = {
+    currency,
+    country,
+    expenseType,
+    // 暂存时业务员选的类型，确认页据此提示“识别为 X，是否更正”
+    expenseTypeSelected: row.expense_type,
+  }
+  writeInvoice(row.id, primary, ocr, ctx)
+  const splits = splitExtraInvoices(row, ocr, ctx)
   bumpBatch(row.batch_id, 'success')
 
   const updated = db.prepare('SELECT * FROM receipts WHERE id = ?').get(row.id)

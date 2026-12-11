@@ -9,14 +9,17 @@ import { db, insertWithNum, UPLOAD_DIR } from '../db.js'
 import { SEGMENT_LIMIT, BATCH_LIMIT, parseDataUrl, saveImage } from '../ocr-core.js'
 import { toMinor } from '../money.js'
 import { mapReceipt, mapReceipts } from '../mapper.js'
-import { recognizeOne } from '../recognize.js'
+import { recognizeOne, replaceReceiptDetails } from '../recognize.js'
 import { enqueue } from '../queue.js'
 import { findDuplicates, applyDupResult } from '../dedup.js'
 import { assertTransition } from '../state.js'
 import { resolveActor, writeAudit, auditFieldChanges } from '../audit.js'
 import { currencyOfCountry } from '../migrate.js'
+import { COUNTRIES } from '../../src/config/countries.js'
 
 const router = express.Router()
+
+const EXPENSE_TYPES = ['lodging', 'meal', 'transport', 'material', 'communication', 'living', 'other']
 
 const now = () => Date.now()
 
@@ -127,7 +130,16 @@ router.post('/stage', (req, res) => {
   if (!Array.isArray(images) || !images.length) {
     return res.status(400).json({ success: false, error: '缺少票据图片' })
   }
-  if (!country) return res.status(400).json({ success: false, error: '缺少出差国家' })
+
+  // 新接口不要求先选国家与费用类型：没选就先用占位值入库，识别后由票面覆盖
+  const countryCode = String(country || 'CN').toUpperCase()
+  const expenseType = EXPENSE_TYPES.includes(type) ? type : 'other'
+
+  // PDF 只能单独识别（多页按同一张票据处理），不允许和拍照分段混在一起
+  const hasPdf = images.some((img) => /^data:application\/pdf/i.test(String(img)))
+  if (hasPdf && images.length > 1) {
+    return res.status(400).json({ success: false, error: 'PDF 只能单独上传，不能与图片分段拼接' })
+  }
 
   const limit = each ? BATCH_LIMIT : SEGMENT_LIMIT
   if (images.length > limit) {
@@ -135,7 +147,7 @@ router.post('/stage', (req, res) => {
   }
 
   const actor = resolveActor(db, req)
-  const currency = currencyOfCountry(country)
+  const currency = currencyOfCountry(countryCode)
   const groups = each ? images.map((img, i) => ({ images: [img], phash: phashes?.[i] })) : { images, phash: null }
   const list = Array.isArray(groups) ? groups : [groups]
 
@@ -147,7 +159,7 @@ router.post('/stage', (req, res) => {
         db.prepare(`
           INSERT INTO receipts (id, num, owner_id, country, currency, expense_type, status, description, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, 'queued', '待识别', ?, ?)
-        `).run(id, num, actor.id, String(country).toUpperCase(), currency, type, now(), now())
+        `).run(id, num, actor.id, countryCode, currency, expenseType, now(), now())
         return db.prepare('SELECT * FROM receipts WHERE id = ?').get(id)
       })
       const phashesArr = group.phash ? [group.phash] : null
@@ -231,9 +243,25 @@ function confirmOne(id, payload, actor) {
     throw err
   }
 
+  // 国家与费用类型：确认页可改（识别不出来时需要业务员补），非法值一律回退库内值
+  const targetCountry = asIs
+    ? row.country
+    : (COUNTRIES[String(payload.country || row.country).toUpperCase()]
+        ? String(payload.country || row.country).toUpperCase()
+        : row.country)
+  const targetType = asIs
+    ? row.expense_type
+    : (EXPENSE_TYPES.includes(payload.expenseType) ? payload.expenseType : row.expense_type)
+
+  // 用途/备注由业务员填写，允许为空
+  const purpose = asIs ? row.purpose : (String(payload.purpose || '').trim() || null)
+  const remark = asIs ? row.remark : (String(payload.remark || '').trim() || null)
+
   const next = asIs
     ? {
+        country: row.country,
         currency: row.currency,
+        expense_type: row.expense_type,
         bill_date: row.bill_date,
         merchant: row.merchant,
         description: row.description,
@@ -243,13 +271,17 @@ function confirmOne(id, payload, actor) {
         tax_amount: row.tax_amount,
         invoice_no: row.invoice_no,
         details: row.details,
+        purpose: row.purpose,
+        remark: row.remark,
         confidence_doc: row.confidence_doc,
         confidence_score: row.confidence_score,
         review_status: row.review_status,
         warnings: row.warnings,
       }
     : {
+        country: targetCountry,
         currency: targetCurrency,
+        expense_type: targetType,
         bill_date: billDate,
         merchant: payload.merchantName ? String(payload.merchantName) : null,
         description,
@@ -259,6 +291,8 @@ function confirmOne(id, payload, actor) {
         tax_amount: toMinor(payload.taxAmount, targetCurrency),
         invoice_no: payload.invoiceNo ? String(payload.invoiceNo).replace(/\s+/g, '') : null,
         details: Array.isArray(payload.details) && payload.details.length ? JSON.stringify(payload.details) : null,
+        purpose,
+        remark,
         confidence_doc: payload.confidenceLevel || row.confidence_doc,
         confidence_score: payload.confidenceScore == null ? row.confidence_score : Number(payload.confidenceScore),
         review_status: payload.reviewStatus || row.review_status,
@@ -293,17 +327,26 @@ function confirmOne(id, payload, actor) {
   db.transaction(() => {
     db.prepare(`
       UPDATE receipts SET
-        status = 'confirmed', currency = ?, bill_date = ?, merchant = ?, description = ?,
+        status = 'confirmed', country = ?, currency = ?, expense_type = ?,
+        bill_date = ?, merchant = ?, description = ?,
         unit_price = ?, quantity = ?, total_amount = ?, tax_amount = ?, invoice_no = ?, details = ?,
+        purpose = ?, remark = ?,
         confidence_doc = ?, confidence_score = ?, review_status = ?, warnings = ?,
         confirmed_at = ?, updated_at = ?
       WHERE id = ?
     `).run(
-      next.currency, next.bill_date, next.merchant, next.description,
+      next.country, next.currency, next.expense_type,
+      next.bill_date, next.merchant, next.description,
       next.unit_price, next.quantity, next.total_amount, next.tax_amount, next.invoice_no, next.details,
+      next.purpose, next.remark,
       next.confidence_doc, next.confidence_score, next.review_status, next.warnings,
       now(), now(), row.id,
     )
+
+    // 明细编辑后的价税合计要同步到 BIP 推送明细表
+    let details = null
+    try { details = next.details ? JSON.parse(next.details) : null } catch { details = null }
+    replaceReceiptDetails(row.id, details, next.currency)
 
     // 字段级留痕：只记录真正变化的字段
     auditFieldChanges(db, {

@@ -3,7 +3,8 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { showToast } from 'vant'
 import { COUNTRIES } from '@/config/countries'
-import { typeInfo } from '@/config/expenseTypes'
+import { EXPENSE_TYPES, typeInfo, typeActions } from '@/config/expenseTypes'
+import CountryPicker from '@/components/common/CountryPicker.vue'
 import { api } from '@/services/api'
 import { useReceiptStore } from '@/stores/receipt'
 
@@ -16,8 +17,10 @@ const id = computed(() => receiptStore.confirmId || String(route.query.id || '')
 const receipt = ref(null)
 
 const ocr = computed(() => receipt.value || {})
-const cur = computed(() => COUNTRIES[receipt.value?.country || 'JP'])
-const typeLabel = computed(() => typeInfo(receipt.value?.expenseType).label)
+// 国家字典里没有该代码时退回空对象，避免页面因 undefined 报错
+const countryInfo = computed(() => COUNTRIES[receipt.value?.country] || null)
+// 币种只读展示：新接口里币种与国家相互独立（菲律宾可以开美元票），不允许按国家推导覆盖
+const currencyCode = computed(() => receipt.value?.currency || countryInfo.value?.currency || '')
 
 // 分段图集（首段为展示主图；多段时可点开横滑查看，顺序=拼接顺序）
 const segUrls = computed(() => {
@@ -28,10 +31,21 @@ const segUrls = computed(() => {
 const firstUrl = computed(() => segUrls.value[0] || null)
 const showSegViewer = ref(false)
 
-// 可编辑表单（核心字段；date为null时置空由用户补填；单价不入表单，由识别值透传）
-const form = reactive({ date: '', desc: '', total: '' })
+// 可编辑表单：金额三列中的票级金额；purpose/remark 由业务员填写（接口恒为空）
+const form = reactive({
+  date: '',
+  desc: '',
+  total: '',
+  taxAmount: '',
+  purpose: '',
+  remark: '',
+  country: '',
+  expenseType: 'other',
+})
 const reRecognizing = ref(false)
 const submitting = ref(false)
+const showTypePicker = ref(false)
+const showCountryPicker = ref(false)
 
 onMounted(async () => {
   if (!id.value) return router.replace('/receipt/new')
@@ -50,7 +64,8 @@ async function loadReceipt(rid) {
   }
 }
 
-// ===== 置信度三档（v2 confidence_level：high/medium/low → 映射分值） =====
+// ===== 置信度与复核路由 =====
+// confidence_level 是模型自评；review_status 才是后端复核建议（可能因缺字段/有修正留痕而降级）
 const LEVEL_INFO = {
   high: { score: 90, badge: { cls: 'badge-success', text: '识别清晰 · 高' } },
   medium: { score: 70, badge: { cls: 'badge-warning', text: '识别一般 · 中' } },
@@ -63,42 +78,122 @@ const score = computed(() => {
 })
 const confBadge = computed(() => {
   if (!level.value) return { cls: 'badge-gray', text: '识别置信度 —' }
-  return { cls: LEVEL_INFO[level.value].badge.cls, text: LEVEL_INFO[level.value].badge.text }
+  return LEVEL_INFO[level.value].badge
 })
 
-const warnings = computed(() => (Array.isArray(ocr.value.warnings) ? ocr.value.warnings : []))
+// 复核路由：优先用后端结论，老接口没给时按清晰度兜底
+const reviewStatus = computed(() => {
+  const s = ocr.value.reviewStatus
+  if (s === 'PASS' || s === 'WARNING' || s === 'MANUAL_REVIEW') return s
+  if (level.value === 'high') return 'PASS'
+  if (level.value === 'medium') return 'WARNING'
+  if (level.value === 'low') return 'MANUAL_REVIEW'
+  return null
+})
+const REVIEW_BAR = {
+  PASS: { cls: 'pass', text: '✓ 识别清晰，字段完整，可直接确认' },
+  WARNING: { cls: 'warn', text: '⚠ 识别存在需核对项，请逐项确认后提交' },
+  MANUAL_REVIEW: { cls: 'danger', text: '✋ 建议人工复核：请核对票面并修正异常字段' },
+}
+const reviewBar = computed(() => REVIEW_BAR[reviewStatus.value] || null)
 
-// ===== 明细人工编辑（展示态列表 + 底部抽屉编辑，modified=人工修改标记） =====
-const editableDetails = ref([]) // 由applyDraft按当前票据识别结果填充
+const warnings = computed(() => (Array.isArray(ocr.value.warnings) ? ocr.value.warnings : []))
+const countryEvidence = computed(() => (Array.isArray(ocr.value.countryEvidence) ? ocr.value.countryEvidence : []))
+const handwrittenNotes = computed(() => (Array.isArray(ocr.value.handwrittenNotes) ? ocr.value.handwrittenNotes : []))
+
+// 字段级证据：fields[field].confidence（后端按确定性校验推导，比整体自评可信）
+function fieldConf(field) {
+  const c = ocr.value.confidenceFields?.[field]?.confidence
+  return typeof c === 'number' ? Math.round(c) : null
+}
+// 低分标黄、极低标红，提醒业务员重点核对
+function fieldConfClass(field) {
+  const c = fieldConf(field)
+  if (c == null) return ''
+  if (c < 60) return 'conf-low'
+  if (c < 80) return 'conf-mid'
+  return 'conf-high'
+}
+
+// 文档形态中文名，直接展示给业务员
+const DOC_TYPE_LABELS = {
+  invoice: '发票',
+  receipt: '收据/小票',
+  e_invoice: '电子发票',
+  order_screenshot: '订单截图',
+  bank_slip: '银行回单',
+  other: '其它凭证',
+}
+const documentTypeLabel = computed(() => DOC_TYPE_LABELS[ocr.value.documentType] || null)
+
+// ===== 国家 / 费用类型 =====
+const countryLabel = computed(() => {
+  if (!form.country) return '未识别，请选择'
+  const c = COUNTRIES[form.country]
+  return c ? `${c.flag} ${c.name}` : form.country
+})
+const typeLabel = computed(() => typeInfo(form.expenseType).label)
+const suggestedType = computed(() => ocr.value.expenseTypeOcr || ocr.value.expenseType || null)
+const suggestedTypeLabel = computed(() => (suggestedType.value ? typeInfo(suggestedType.value).label : '—'))
+const stagedTypeLabel = computed(() => (ocr.value.expenseTypeSelected ? typeInfo(ocr.value.expenseTypeSelected).label : ''))
+
+// 识别建议与当前选择不一致时提示，避免业务员漏掉模型判断
+const typeDiffersFromSuggestion = computed(() =>
+  !!suggestedType.value && !!form.expenseType && form.expenseType !== suggestedType.value
+)
+const typeDiffersFromStage = computed(() =>
+  !!ocr.value.expenseTypeSelected && !!form.expenseType && form.expenseType !== ocr.value.expenseTypeSelected
+)
+
+// ===== 明细人工编辑（展示态列表 + 底部抽屉编辑） =====
+// 明细按后端口径保留三列：netAmount(不含税) / taxAmount(税额) / amount(价税合计)
+const editableDetails = ref([])
 
 const showEditSheet = ref(false)
 const editIndex = ref(-1)
-const editRow = reactive({ name: '', quantity: '', unit: '', unitPrice: '', amount: '' })
+const editRow = reactive({ name: '', quantity: '', unit: '', unitPrice: '', netAmount: '', taxAmount: '', amount: '' })
 let editSnapshot = ''
 
 function openEdit(i) {
   const d = editableDetails.value[i]
   editIndex.value = i
   Object.assign(editRow, {
-    name: d.name ?? '', quantity: d.quantity ?? '', unit: d.unit ?? '',
-    unitPrice: d.unitPrice ?? '', amount: d.amount ?? '',
+    name: d.name ?? '',
+    quantity: d.quantity ?? '',
+    unit: d.unit ?? '',
+    unitPrice: d.unitPrice ?? '',
+    netAmount: d.netAmount ?? '',
+    taxAmount: d.taxAmount ?? '',
+    amount: d.amount ?? '',
   })
   editSnapshot = JSON.stringify(editRow)
   showEditSheet.value = true
 }
 
 function addRow() {
-  editableDetails.value.push({ name: '', quantity: '', unit: '', unitPrice: '', amount: '', modified: true })
+  editableDetails.value.push({
+    name: '', quantity: '', unit: '', unitPrice: '', netAmount: '', taxAmount: '', amount: '', modified: true,
+  })
   openEdit(editableDetails.value.length - 1)
 }
 
-// 数量/单价变化时自动重算小计（两者均有效才联动，小计也可手动覆盖）
+// 价税合计 = 金额 + 税额：只在人工编辑时联动，识别结果永远原样展示不改写
 function syncAmount() {
+  const net = parseFloat(editRow.netAmount)
+  const tax = parseFloat(editRow.taxAmount)
+  const hasNet = Number.isFinite(net)
+  const hasTax = Number.isFinite(tax)
+  if (!hasNet && !hasTax) return
+  editRow.amount = Math.round(((hasNet ? net : 0) + (hasTax ? tax : 0)) * 100) / 100
+}
+
+// 数量 × 单价只用来辅助填“金额”，不反过来改数量与单价
+function fillNetFromPrice() {
   const q = parseFloat(editRow.quantity)
   const p = parseFloat(editRow.unitPrice)
-  if (Number.isFinite(q) && Number.isFinite(p)) {
-    editRow.amount = Math.round(q * p * 100) / 100
-  }
+  if (!Number.isFinite(q) || !Number.isFinite(p)) return
+  editRow.netAmount = Math.round(q * p * 100) / 100
+  syncAmount()
 }
 
 function saveRow() {
@@ -119,14 +214,53 @@ function removeRow() {
 // 提交前规整：剥离modified标记、空串转null、数值转Number
 function cleanDetails() {
   const num = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v))
-  return editableDetails.value.map((d) => ({
-    name: String(d.name || '').trim(),
-    quantity: num(d.quantity),
-    unit: d.unit || null,
-    unitPrice: num(d.unitPrice),
-    amount: num(d.amount),
-  }))
+  return editableDetails.value.map((d) => {
+    const amount = num(d.amount)
+    let netAmount = num(d.netAmount)
+    let taxAmount = num(d.taxAmount)
+    // 老数据只有含税金额：净额按金额兜底、税额按 0 兜底，保证三列口径一致
+    if (netAmount == null && amount != null) netAmount = amount
+    if (taxAmount == null) taxAmount = 0
+    const gross = amount ?? Math.round(((netAmount || 0) + taxAmount) * 100) / 100
+    return {
+      name: String(d.name || '').trim(),
+      quantity: num(d.quantity),
+      unit: d.unit || null,
+      unitPrice: num(d.unitPrice),
+      netAmount,
+      taxAmount,
+      amount: gross,
+    }
+  })
 }
+
+// ===== 金额汇总：明细三列合计 vs 票面总额 =====
+const round2 = (n) => Math.round(Number(n) * 100) / 100
+const sumOf = (key) => editableDetails.value.reduce((sum, d) => {
+  const v = Number(d[key])
+  return Number.isFinite(v) ? sum + v : sum
+}, 0)
+
+const detailsNet = computed(() => round2(sumOf('netAmount')))
+const detailsTax = computed(() => round2(sumOf('taxAmount')))
+const detailsGross = computed(() => round2(sumOf('amount')))
+// 明细合计与票面总额的差额（允许 0.01 分位舍入，超过才提示核对）
+const grossDiff = computed(() => {
+  if (form.total === '' || form.total == null) return null
+  const total = Number(form.total)
+  if (!Number.isFinite(total)) return null
+  return round2(total - detailsGross.value)
+})
+const grossDiffVisible = computed(() => grossDiff.value != null && Math.abs(grossDiff.value) > 0.01)
+const grossDiffIsRounding = computed(() =>
+  grossDiff.value != null && grossDiff.value !== 0 && Math.abs(grossDiff.value) <= 0.01
+)
+
+// 票级税额差额：正常 0 或 ±0.01，超过 0.01 后端已在 warnings 里提示人工核对
+const taxDiff = computed(() => {
+  const v = ocr.value.taxRoundingDiff
+  return typeof v === 'number' ? round2(v) : null
+})
 
 // null统一显示"—"（规范：null=无法辨认或票面不存在，禁止默认填0或空串）
 const dash = (v) => (v == null || v === '' ? '—' : v)
@@ -140,6 +274,13 @@ function subText(d) {
   if (hasQ) return fmtQty(d)
   if (hasP) return `单价 ${fmtAmt(d.unitPrice)}`
   return ''
+}
+
+// 明细行下方的三列小字：有税额才显示，避免零税票据噪音太大
+function taxText(d) {
+  const tax = Number(d.taxAmount)
+  if (!Number.isFinite(tax) || tax === 0) return ''
+  return `净额 ${fmtAmt(d.netAmount)} · 税额 ${fmtAmt(d.taxAmount)}`
 }
 
 // 重新识别：服务端读库内图集重识别（queued管线），完成后刷新表单与明细
@@ -161,13 +302,39 @@ async function reRecognize() {
 
 // 票据切换/刷新（批量推进下一张或重新识别后）：表单与明细重置为该张识别结果
 function applyDraft() {
-  form.date = ocr.value.date || ''
-  form.desc = ocr.value.desc || '' // 服务端字段名为 desc（票据表 description），非 description
-  form.total = ocr.value.total ?? ''
-  editableDetails.value = (Array.isArray(ocr.value.details) ? ocr.value.details : []).map((d) => ({
-    name: d.name || '', quantity: d.quantity ?? '', unit: d.unit || '',
-    unitPrice: d.unitPrice ?? '', amount: d.amount ?? '', modified: false,
-  }))
+  const r = ocr.value
+  form.date = r.date || ''
+  form.desc = r.desc || ''
+  form.total = r.total ?? ''
+  form.taxAmount = r.taxAmount ?? ''
+  form.purpose = r.purpose || ''
+  form.remark = r.remark || ''
+  form.country = r.country || ''
+  // 费用类型：优先模型建议，其次暂存值，最后兜底“其它”
+  const candidate = r.expenseType || r.expenseTypeOcr || r.expenseTypeSelected
+  form.expenseType = EXPENSE_TYPES.some((t) => t.key === candidate) ? candidate : 'other'
+
+  editableDetails.value = (Array.isArray(r.details) ? r.details : []).map((d) => {
+    // 老数据只有含税金额（没有 netAmount/taxAmount）：净额按金额兜底，保证三列合计不为 0
+    const netAmount = d.netAmount ?? d.amount ?? ''
+    const taxAmount = d.taxAmount ?? ''
+    const hasNet = netAmount !== ''
+    const hasTax = taxAmount !== ''
+    const amount = d.amount ?? (hasNet || hasTax
+      ? Math.round(((Number(netAmount) || 0) + (Number(taxAmount) || 0)) * 100) / 100
+      : '')
+    return {
+      name: d.name || '',
+      quantity: d.quantity ?? '',
+      unit: d.unit || '',
+      unitPrice: d.unitPrice ?? '',
+      netAmount,
+      taxAmount,
+      amount,
+      confidence: d.confidence ?? null,
+      modified: false,
+    }
+  })
 }
 
 // 确认核算：更新已有票据（pending→confirmed，PUT /:id/confirm）
@@ -176,20 +343,26 @@ async function confirmReceipt() {
   if (!form.desc.trim()) return showToast('请填写消费明细')
   if (!Number.isFinite(total) || total <= 0) return showToast('请填写正确的总价')
   if (!form.date) return showToast('请选择日期')
+  if (!form.country) return showToast('请选择出差国家')
   if (submitting.value) return
   submitting.value = true
   try {
     const confirmed = await api.confirmReceipt(receipt.value.id, {
       date: form.date,
       desc: form.desc.trim(),
-      unitPrice: ocr.value.unitPrice ?? null, // 识别值透传（单行明细时为行单价，多行为null）
+      unitPrice: ocr.value.unitPrice ?? null,
       total,
-      // 识别扩展字段透传入库（v2核心要素；low档允许人工修正后入库）
+      taxAmount: form.taxAmount === '' ? null : Number(form.taxAmount),
+      currency: currencyCode.value,
+      country: form.country,
+      expenseType: form.expenseType,
+      purpose: form.purpose.trim(),
+      remark: form.remark.trim(),
       confidenceScore: score.value,
       merchantName: ocr.value.merchantName ?? null,
       details: cleanDetails(),
       confidenceLevel: level.value,
-      reviewStatus: ocr.value.reviewStatus ?? null, // 服务端按 level 推导（PASS/WARNING/MANUAL_REVIEW）
+      reviewStatus: ocr.value.reviewStatus ?? null,
       warnings: warnings.value,
     })
     receiptStore.applyReceipt(confirmed)
@@ -230,69 +403,171 @@ async function confirmReceipt() {
           <span v-else>🧾</span>
           <span v-if="segUrls.length > 1" class="seg-badge">分段×{{ segUrls.length }}</span>
         </div>
-        <div>
+        <div style="min-width:0">
           <div style="font-size:12px;color:var(--success);font-weight:600">✓ AI已识别以下内容</div>
           <div style="font-size:12px;color:var(--text-secondary);margin-top:2px">
-            {{ typeLabel }} · 请核对并修改后确认
+            {{ countryInfo ? `${countryInfo.flag} ${countryInfo.name}` : '国家待确认' }} · {{ currencyCode || '币种—' }}
+            <template v-if="documentTypeLabel"> · {{ documentTypeLabel }}</template>
+          </div>
+          <div style="font-size:11px;color:var(--text-tertiary);margin-top:2px">
+            请核对并修改后确认
             <template v-if="receiptStore.batchQueue.length">· 批量录入还剩{{ receiptStore.batchQueue.length }}张</template>
           </div>
         </div>
         <span class="badge" :class="confBadge.cls" style="margin-left:auto">{{ confBadge.text }}</span>
       </div>
 
-      <!-- 识别分档状态条（high自动通过 / medium建议核对 / low请仔细核对；warnings非空列出） -->
-      <div v-if="level === 'high'" class="review-bar pass fade-up">
-        ✓ 识别清晰 · 字段完整可快速确认
-      </div>
-      <div v-else-if="level === 'medium'" class="review-bar warn fade-up">
-        <div>⚠ 识别一般 · 建议逐项核对后确认<template v-if="warnings.length">：</template></div>
-        <ul v-if="warnings.length" class="warn-list">
-          <li v-for="(w, i) in warnings" :key="i">{{ w }}</li>
-        </ul>
-      </div>
-      <div v-else-if="level === 'low'" class="review-bar danger fade-up">
-        <div>✋ 识别模糊 · 请仔细核对票面并修正为空/异常字段后确认</div>
+      <!-- 复核路由状态条（PASS/WARNING/MANUAL_REVIEW + warnings 逐条列出） -->
+      <div v-if="reviewBar" class="review-bar fade-up" :class="reviewBar.cls">
+        <div>{{ reviewBar.text }}<template v-if="warnings.length">：</template></div>
         <ul v-if="warnings.length" class="warn-list">
           <li v-for="(w, i) in warnings" :key="i">{{ w }}</li>
         </ul>
       </div>
 
-      <!-- 可编辑表单（核心4字段） -->
+      <!-- 国家 / 币种 / 费用类型：识别结果优先，允许业务员更正 -->
       <div class="card fade-up d1">
         <div class="form-group">
-          <label class="form-label">日期 *</label>
+          <label class="form-label">
+            出差国家
+            <span v-if="ocr.countryConfidence" class="conf-tag" :class="`conf-${ocr.countryConfidence}`">
+              判定置信 {{ ocr.countryConfidence }}
+            </span>
+          </label>
+          <input
+            class="form-input picker-input"
+            readonly
+            :value="countryLabel"
+            @click="showCountryPicker = true"
+          >
+          <div v-if="countryEvidence.length" class="evidence">
+            判定依据：{{ countryEvidence.join('；') }}
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">币种（以票面为准，不可编辑）</label>
+          <input class="form-input plain" :value="currencyCode || '—'" readonly>
+        </div>
+        <div class="form-group" style="margin-bottom:0">
+          <label class="form-label">
+            费用类型
+            <span v-if="ocr.expenseTypeConfidence" class="conf-tag" :class="`conf-${ocr.expenseTypeConfidence}`">
+              建议置信 {{ ocr.expenseTypeConfidence }}
+            </span>
+          </label>
+          <input class="form-input picker-input" readonly :value="typeLabel" @click="showTypePicker = true">
+          <div v-if="stagedTypeLabel && typeDiffersFromStage" class="type-diff">
+            暂存时选择「{{ stagedTypeLabel }}」，识别为「{{ suggestedTypeLabel }}」，已按识别结果填写
+          </div>
+          <div v-else-if="typeDiffersFromSuggestion" class="type-diff">
+            识别建议「{{ suggestedTypeLabel }}」，已改为「{{ typeLabel }}」，请确认无误
+          </div>
+        </div>
+      </div>
+
+      <!-- 核心字段（日期/商户/明细/金额/用途备注） -->
+      <div class="card fade-up d1">
+        <div class="form-group">
+          <label class="form-label">
+            日期 *
+            <span v-if="fieldConf('date') != null" class="conf-tag" :class="fieldConfClass('date')">
+              字段置信 {{ fieldConf('date') }}
+            </span>
+          </label>
           <input v-model="form.date" type="date" class="form-input">
           <div v-if="!form.date" style="font-size:11px;color:var(--warning);margin-top:4px">
             未识别到票面日期，请手动选择
           </div>
+          <div v-else-if="ocr.dateRaw" class="evidence">票面原文：{{ ocr.dateRaw }}</div>
         </div>
+
         <div class="form-group">
-          <label class="form-label">商户名称</label>
+          <label class="form-label">
+            商户名称
+            <span v-if="fieldConf('merchant') != null" class="conf-tag" :class="fieldConfClass('merchant')">
+              字段置信 {{ fieldConf('merchant') }}
+            </span>
+          </label>
           <input class="form-input plain" :value="dash(ocr.merchantName)" readonly>
+          <div v-if="ocr.merchantZh" class="evidence">中文译名：{{ ocr.merchantZh }}</div>
         </div>
+
         <div class="form-group">
           <label class="form-label">消费明细 *</label>
           <input v-model="form.desc" class="form-input" placeholder="商家名称 + 消费内容">
         </div>
-        <div class="form-group">
-          <label class="form-label">总价 *</label>
-          <input v-model="form.total" type="number" inputmode="decimal" class="form-input tnum" placeholder="必填">
+
+        <div class="srow">
+          <div class="form-group">
+            <label class="form-label">
+              总价（{{ currencyCode }}）*
+              <span v-if="fieldConf('total') != null" class="conf-tag" :class="fieldConfClass('total')">
+                置信 {{ fieldConf('total') }}
+              </span>
+            </label>
+            <input v-model="form.total" type="number" inputmode="decimal" class="form-input tnum" placeholder="必填">
+          </div>
+          <div class="form-group">
+            <label class="form-label">票级税额</label>
+            <input v-model="form.taxAmount" type="number" inputmode="decimal" class="form-input tnum" placeholder="—">
+          </div>
         </div>
-        <div class="form-group" style="margin-bottom:0">
-          <label class="form-label">币种</label>
-          <input class="form-input plain" :value="`${cur.currency} ${cur.name}`" readonly>
+
+        <div v-if="taxDiff !== null" class="evidence">
+          <template v-if="Math.abs(taxDiff) <= 0.01">
+            逐行税额与票级税额相差 {{ taxDiff }}（印刷分位舍入，属正常）
+          </template>
+          <template v-else>
+            <span style="color:var(--danger)">逐行税额与票级税额相差 {{ taxDiff }}，请人工核对</span>
+          </template>
+        </div>
+
+        <div class="srow">
+          <div class="form-group">
+            <label class="form-label">用途说明</label>
+            <input v-model="form.purpose" class="form-input" placeholder="如：客户拜访">
+          </div>
+          <div class="form-group">
+            <label class="form-label">备注</label>
+            <input v-model="form.remark" class="form-input" placeholder="选填">
+          </div>
         </div>
       </div>
 
-      <!-- 明细（展示态卡片 + 底部抽屉编辑） -->
+      <!-- 明细（三列金额 + 展示态卡片 + 底部抽屉编辑） -->
       <div class="card fade-up d2">
         <div class="card-title">📋 识别明细（{{ editableDetails.length }}项）</div>
 
+        <div class="sum-row">
+          <div class="sum-item">
+            <div class="sum-label">金额（不含税）</div>
+            <div class="sum-value tnum">{{ fmtAmt(detailsNet) }}</div>
+          </div>
+          <div class="sum-item">
+            <div class="sum-label">税额</div>
+            <div class="sum-value tnum">{{ fmtAmt(detailsTax) }}</div>
+          </div>
+          <div class="sum-item">
+            <div class="sum-label">价税合计</div>
+            <div class="sum-value tnum strong">{{ fmtAmt(detailsGross) }}</div>
+          </div>
+        </div>
+        <div v-if="grossDiffVisible" class="diff-note">
+          明细价税合计与票面总额相差 {{ grossDiff }}，请核对是否有遗漏明细
+        </div>
+        <div v-else-if="grossDiffIsRounding" class="rounding-note">
+          明细价税合计与票面总额相差 {{ grossDiff }}，属分位舍入差
+        </div>
+
         <div v-for="(d, i) in editableDetails" :key="i" class="mi-row">
           <div class="mi-main">
-            <div class="mi-name">{{ d.name || '未填写名称' }}</div>
-            <div v-if="subText(d) || d.modified" class="mi-sub">
+            <div class="mi-name">
+              {{ d.name || '未填写名称' }}
+              <span v-if="d.confidence != null && d.confidence < 70" class="conf-tag conf-mid">行置信 {{ d.confidence }}</span>
+            </div>
+            <div v-if="subText(d) || taxText(d) || d.modified" class="mi-sub">
               <span v-if="subText(d)">{{ subText(d) }}</span>
+              <span v-if="taxText(d)">{{ taxText(d) }}</span>
               <span v-if="d.modified" class="mi-modified">已修改</span>
             </div>
           </div>
@@ -303,6 +578,42 @@ async function confirmReceipt() {
         </div>
 
         <button class="mi-add" type="button" @click="addRow">＋ 添加明细</button>
+      </div>
+
+      <!-- 票面辅助信息：只读，用于核对与排障 -->
+      <div class="card fade-up d2">
+        <div class="card-title">🧾 票面信息（只读）</div>
+        <div class="detail-item">
+          <span class="di-label">发票号</span>
+          <span class="di-value">{{ dash(ocr.invoiceNo) }}</span>
+        </div>
+        <div class="detail-item">
+          <span class="di-label">票面流水号</span>
+          <span class="di-value">{{ dash(ocr.receiptNum) }}</span>
+        </div>
+        <div class="detail-item">
+          <span class="di-label">税号{{ ocr.taxIdType ? `（${ocr.taxIdType}）` : '' }}</span>
+          <span class="di-value">
+            {{ dash(ocr.taxId) }}
+            <span v-if="ocr.taxIdValid === true" class="conf-tag conf-high">校验通过</span>
+            <span v-else-if="ocr.taxIdValid === false" class="conf-tag conf-low">校验不通过</span>
+            <span v-else-if="ocr.taxId" class="conf-tag">无公开算法</span>
+          </span>
+        </div>
+        <div class="detail-item">
+          <span class="di-label">支付方式</span>
+          <span class="di-value">{{ dash(ocr.paymentMethod) }}</span>
+        </div>
+        <div class="detail-item" style="border-bottom:none">
+          <span class="di-label">文档形态</span>
+          <span class="di-value">{{ documentTypeLabel || dash(ocr.documentType) }}</span>
+        </div>
+        <div v-if="handwrittenNotes.length" class="hw-notes">
+          <span class="di-label">手写备注（不参与金额）</span>
+          <div class="hw-list">
+            <span v-for="(n, i) in handwrittenNotes" :key="i" class="hw-chip">{{ n }}</span>
+          </div>
+        </div>
       </div>
 
       <div class="upload-actions fade-up d2">
@@ -328,22 +639,30 @@ async function confirmReceipt() {
         <div class="srow">
           <div class="sfield">
             <label class="slabel">数量</label>
-            <input v-model="editRow.quantity" type="number" inputmode="decimal" class="form-input tnum" placeholder="—" @input="syncAmount">
+            <input v-model="editRow.quantity" type="number" inputmode="decimal" class="form-input tnum" placeholder="—" @input="fillNetFromPrice">
           </div>
           <div class="sfield">
             <label class="slabel">单位</label>
             <input v-model="editRow.unit" class="form-input" placeholder="—">
           </div>
         </div>
+        <div class="sfield">
+          <label class="slabel">单价（{{ currencyCode }}）</label>
+          <input v-model="editRow.unitPrice" type="number" inputmode="decimal" class="form-input tnum" placeholder="—" @input="fillNetFromPrice">
+        </div>
         <div class="srow">
           <div class="sfield">
-            <label class="slabel">单价（{{ cur.symbol }}）</label>
-            <input v-model="editRow.unitPrice" type="number" inputmode="decimal" class="form-input tnum" placeholder="—" @input="syncAmount">
+            <label class="slabel">金额（不含税）</label>
+            <input v-model="editRow.netAmount" type="number" inputmode="decimal" class="form-input tnum" placeholder="—" @input="syncAmount">
           </div>
           <div class="sfield">
-            <label class="slabel">小计（{{ cur.symbol }}）</label>
-            <input v-model="editRow.amount" type="number" inputmode="decimal" class="form-input tnum" placeholder="自动计算，可修改">
+            <label class="slabel">税额</label>
+            <input v-model="editRow.taxAmount" type="number" inputmode="decimal" class="form-input tnum" placeholder="0" @input="syncAmount">
           </div>
+        </div>
+        <div class="sfield">
+          <label class="slabel">价税合计（金额 + 税额，自动计算）</label>
+          <input v-model="editRow.amount" type="number" inputmode="decimal" class="form-input tnum" placeholder="自动计算">
         </div>
 
         <div class="sheet-foot">
@@ -368,6 +687,16 @@ async function confirmReceipt() {
         </div>
       </div>
     </van-popup>
+
+    <CountryPicker v-model:show="showCountryPicker" v-model="form.country" />
+
+    <van-action-sheet
+      v-model:show="showTypePicker"
+      description="选择费用类型"
+      :actions="typeActions"
+      cancel-text="取消"
+      @select="(a) => { form.expenseType = a.key; showTypePicker = false }"
+    />
   </div>
 </template>
 
@@ -384,12 +713,54 @@ async function confirmReceipt() {
 .review-bar.danger { background: #fdeceb; color: #dc2626; }
 .warn-list { margin: 4px 0 0; padding-left: 18px; font-size: 12px; }
 
+/* 字段置信 / 证据 / 差异提示 */
+.conf-tag {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--border-light);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+.conf-tag.conf-high, .conf-tag.conf-high { background: #e8f7ee; color: #0f9d58; }
+.conf-tag.conf-medium, .conf-tag.conf-mid { background: #fff7e6; color: #b45309; }
+.conf-tag.conf-low { background: #fdeceb; color: #dc2626; }
+.evidence { font-size: 11px; color: var(--text-tertiary); margin-top: 4px; line-height: 1.5; }
+.type-diff { font-size: 11px; color: #b45309; margin-top: 4px; line-height: 1.5; }
+
+/* 明细三列合计 */
+.sum-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding: 10px 0 12px;
+  border-bottom: 1px dashed var(--border-light);
+}
+.sum-label { font-size: 11px; color: var(--text-tertiary); }
+.sum-value { font-size: 14px; font-weight: 600; margin-top: 2px; }
+.sum-value.strong { color: var(--primary); }
+.diff-note {
+  font-size: 11px;
+  color: #b45309;
+  background: #fff7e6;
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin-top: 8px;
+}
+.rounding-note {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  margin-top: 8px;
+}
+
 /* 明细行卡片（展示态） */
 .mi-row { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--border-light); }
 .mi-row:last-of-type { border-bottom: none; }
 .mi-main { flex: 1; min-width: 0; }
 .mi-name { font-size: 13px; font-weight: 500; color: var(--text-primary); word-break: break-all; }
-.mi-sub { font-size: 11px; color: var(--text-tertiary); margin-top: 3px; display: flex; align-items: center; gap: 6px; }
+.mi-sub { font-size: 11px; color: var(--text-tertiary); margin-top: 3px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .mi-modified { font-size: 10px; color: var(--primary); background: var(--primary-light, #eef4ff); border-radius: 4px; padding: 1px 5px; }
 .mi-right { text-align: right; flex-shrink: 0; }
 .mi-amount { font-size: 14px; font-weight: 700; color: var(--text-primary); }
@@ -398,6 +769,27 @@ async function confirmReceipt() {
   width: 100%; border: 1.5px dashed var(--border-light); border-radius: 10px;
   background: none; color: var(--text-tertiary); font-size: 13px;
   padding: 10px; margin-top: 10px; cursor: pointer;
+}
+
+/* 票面信息只读列表 */
+.detail-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-light);
+}
+.di-label { color: var(--text-tertiary); flex-shrink: 0; }
+.di-value { color: var(--text-primary); text-align: right; word-break: break-all; }
+.hw-notes { padding-top: 10px; }
+.hw-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.hw-chip {
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: #f5f7fa;
+  border-radius: 10px;
+  padding: 3px 8px;
 }
 
 /* 编辑抽屉 */
@@ -411,6 +803,15 @@ async function confirmReceipt() {
 .sheet-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; }
 .mi-del-btn { border: none; background: none; color: var(--danger); font-size: 13px; padding: 10px 4px; cursor: pointer; }
 .sheet-save { flex: 0 0 auto; padding: 10px 24px; }
+
+/* 选择型输入框（下拉箭头视觉） */
+.picker-input {
+  padding-right: 34px;
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%239ca3af' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  cursor: pointer;
+}
 
 /* 分段角标与查看抽屉 */
 .seg-badge {

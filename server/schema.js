@@ -138,6 +138,27 @@ CREATE TABLE IF NOT EXISTS receipts (
   tax_amount        INTEGER,
   invoice_no        TEXT,
 
+  -- v4：新识别接口（/voucher/recognition）扩展字段
+  merchant_zh             TEXT,
+  receipt_num             TEXT,
+  date_raw                TEXT,
+  tax_id                  TEXT,
+  tax_id_type             TEXT,
+  tax_id_valid            INTEGER,
+  payment_method          TEXT,
+  handwritten_notes       TEXT,   -- JSON 数组
+  purpose                 TEXT,   -- 用途说明：业务员填写
+  remark                  TEXT,   -- 备注：业务员填写
+  tax_source              TEXT,   -- printed=票面逐行税额 / none=无税
+  tax_rounding_diff       REAL,   -- 逐行税额合计与票级税额的差额
+  tax_info                TEXT,   -- JSON {vat_amount, net_amount, exempt_amount}
+  document_type           TEXT,   -- invoice/receipt/e_invoice/order_screenshot/bank_slip/other
+  country_confidence      TEXT,
+  country_evidence        TEXT,   -- JSON 数组：判定依据
+  expense_type_ocr        TEXT,   -- 模型建议的费用类型
+  expense_type_selected   TEXT,   -- 暂存时业务员选择的费用类型（用于对比提示）
+  expense_type_confidence TEXT,
+
   status            TEXT NOT NULL DEFAULT 'queued'
                     CHECK (status IN ('queued','recognizing','pending','confirmed','used','failed')),
   fail_reason       TEXT,

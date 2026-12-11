@@ -5,7 +5,7 @@ import { showToast } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import CountryPicker from '@/components/common/CountryPicker.vue'
 import { typeInfo, typeActions } from '@/config/expenseTypes'
-import { fileToCompressedWithHash } from '@/utils/image'
+import { fileToCompressedWithHash, isAcceptedFile, isPdfDataUrl, MAX_UPLOAD_BYTES } from '@/utils/image'
 import { api } from '@/services/api'
 import { useReceiptStore } from '@/stores/receipt'
 
@@ -43,7 +43,21 @@ async function onPickImage(e) {
   if (remain <= 0) return showToast(`批量上限：最多${BATCH_LIMIT}张`)
   if (files.length > remain) showToast(`超出上限已截取前${remain}张（最多${BATCH_LIMIT}张）`)
 
-  const picked = files.slice(0, remain)
+  // 逐个校验格式与大小，不符合的直接跳过并提示，避免整批提交时才失败
+  const picked = []
+  for (const file of files.slice(0, remain)) {
+    if (!isAcceptedFile(file)) {
+      showToast(`${file.name} 格式不支持（仅 jpg / png / bmp / pdf）`)
+      continue
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      showToast(`${file.name} 超过 10MB，请压缩后再传`)
+      continue
+    }
+    picked.push(file)
+  }
+  if (!picked.length) return
+
   const results = await Promise.all(picked.map((f) => fileToCompressedWithHash(f, 1280, 0.85)))
   images.value.push(...results)
   showToast(`已添加${results.length}张（共${images.value.length}张）`)
@@ -205,21 +219,22 @@ function resetBatch() {
           <div v-if="!images.length" class="upload-zone" @click="$refs.fileInput.click()">
             <span class="upload-icon">📷</span>
             <div class="upload-text">批量拍照或上传多张票据</div>
-            <div class="upload-hint">支持 JPG / PNG，一次最多{{ BATCH_LIMIT }}张</div>
-            <div class="upload-hint">提交后可离开页面，回票据库看识别结果</div>
-            <div class="upload-hint">单张长票分段拍摄请用「拍照录入票据」</div>
+            <div class="upload-hint">支持 JPG / PNG / BMP / PDF，单个文件最大10MB</div>
+            <div class="upload-hint">一次最多{{ BATCH_LIMIT }}张，提交后可离开页面</div>
+            <div class="upload-hint">单张长票分段拍摄请用「录入票据」</div>
           </div>
           <!-- 票据缩略图（横滑，可删除/追加） -->
           <div v-else class="seg-list">
             <div v-for="(img, i) in images" :key="i" class="seg-item">
-              <img :src="img.dataUrl" :alt="`票据${i + 1}`">
+              <div v-if="isPdfDataUrl(img.dataUrl)" class="seg-pdf">PDF</div>
+              <img v-else :src="img.dataUrl" :alt="`票据${i + 1}`">
               <span class="seg-idx">{{ i + 1 }}</span>
               <button class="seg-del" type="button" @click="removeImage(i)">✕</button>
             </div>
             <button v-if="images.length < BATCH_LIMIT" class="seg-add" type="button" @click="$refs.fileInput.click()">＋</button>
           </div>
           <!-- 不设 capture：手机上会弹出“拍照 / 相册 / 文件”选择，而不是直接强制打开相机 -->
-          <input ref="fileInput" type="file" accept="image/*" multiple class="hidden" @change="onPickImage">
+          <input ref="fileInput" type="file" accept="image/*,.pdf" multiple class="hidden" @change="onPickImage">
         </div>
 
         <button class="btn btn-primary btn-lg" :disabled="!images.length || submitting" @click="startBatch">
@@ -270,6 +285,14 @@ function resetBatch() {
   flex: 0 0 84px; height: 84px;
   border: 1.5px dashed var(--border-light); border-radius: var(--radius-sm);
   background: none; color: var(--text-tertiary); font-size: 24px; cursor: pointer;
+}
+
+/* PDF 用文字块占位，img 标签渲染不了 PDF */
+.seg-pdf {
+  width: 84px; height: 84px; display: flex; align-items: center; justify-content: center;
+  border-radius: var(--radius-sm); border: 1px solid var(--border-light);
+  background: #f5f7fa; color: var(--text-secondary);
+  font-size: 13px; font-weight: 700; letter-spacing: 1px;
 }
 
 /* 批次进度条 */

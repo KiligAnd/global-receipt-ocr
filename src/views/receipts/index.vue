@@ -685,6 +685,26 @@ async function deleteActive() {
           <span class="dl">人民币{{ isReference(active) ? '（参考）' : '' }}</span>
           <span class="dv tnum" style="font-weight:700;color:var(--primary)">{{ rmbOf(active) }}</span>
         </div>
+        <div v-if="active.taxId" class="detail-row">
+          <span class="dl">税号{{ active.taxIdType ? `（${active.taxIdType}）` : '' }}</span>
+          <span class="dv">
+            {{ active.taxId }}
+            <span v-if="active.taxIdValid === false" style="color:var(--danger)">· 校验不通过</span>
+            <span v-else-if="active.taxIdValid === true" style="color:var(--success)">· 校验通过</span>
+          </span>
+        </div>
+        <div v-if="active.paymentMethod" class="detail-row">
+          <span class="dl">支付方式</span><span class="dv">{{ active.paymentMethod }}</span>
+        </div>
+        <div v-if="active.purpose" class="detail-row">
+          <span class="dl">用途说明</span><span class="dv">{{ active.purpose }}</span>
+        </div>
+        <div v-if="active.remark" class="detail-row">
+          <span class="dl">备注</span><span class="dv">{{ active.remark }}</span>
+        </div>
+        <div v-if="active.handwrittenNotes && active.handwrittenNotes.length" class="detail-row">
+          <span class="dl">手写备注</span><span class="dv">{{ active.handwrittenNotes.join('、') }}</span>
+        </div>
         <div v-if="active.confidenceLevel" class="detail-row">
           <span class="dl">识别分档</span>
           <span class="dv">{{ { high: '清晰（高）', medium: '一般（中）', low: '模糊（低）' }[active.confidenceLevel] || active.confidenceLevel }}</span>

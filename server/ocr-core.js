@@ -6,9 +6,14 @@ import { resolve, join, extname } from 'node:path'
 export const UPLOAD_DIR = resolve(process.cwd(), 'uploads')
 mkdirSync(UPLOAD_DIR, { recursive: true })
 
-// 豆包发票核心信息提取服务 v2
+// ===== 识别服务地址与灰度开关 =====
+// voucher：新接口 /voucher/recognition，单文件，国家/币种/费用类型由模型推断
+// legacy ：老接口 /invoice/extract，1-5 段拼接，调用方传国家与费用类型
+// 两套接口并存，改环境变量并重启即可回滚
+export const VOUCHER_URL = process.env.OCR_VOUCHER_URL || 'http://localhost:8080/voucher/recognition'
 export const EXTRACT_URL = process.env.OCR_EXTRACT_URL || 'http://localhost:8080/invoice/extract'
-const EXTRACT_TIMEOUT = 60000
+export const API_MODE = process.env.OCR_API_MODE === 'legacy' ? 'legacy' : 'voucher'
+const OCR_TIMEOUT = 60000
 
 // 前端费用类型key → 8080接口枚举（LODGING/MEAL/TRANSPORT/MATERIAL 四选一）
 // communication通讯费、living生活费为本地扩展类型：映射为MEAL走通用核心要素提取
@@ -24,15 +29,23 @@ export const LEVEL_STATUS = { high: 'PASS', medium: 'WARNING', low: 'MANUAL_REVI
 export const SEGMENT_LIMIT = 5
 export const BATCH_LIMIT = 9
 
-// ===== 图片处理：dataURL解析 / 落盘 / 读盘 =====
+// ===== 图片/PDF 处理：dataURL解析 / 落盘 / 读盘 =====
+// PDF 也走 dataURL 上传（新接口支持 pdf），所以这里一并放行
 export function parseDataUrl(dataUrl) {
-  const m = /^data:(image\/[a-z+]+);base64,(.+)$/i.exec(dataUrl || '')
-  if (!m) throw new Error('图片格式无效')
-  return { mime: m[1], buf: Buffer.from(m[2], 'base64') }
+  const m = /^data:((?:image\/[a-z0-9.+-]+)|application\/pdf);base64,(.+)$/i.exec(dataUrl || '')
+  if (!m) throw new Error('文件格式无效（仅支持 jpg/png/bmp/pdf）')
+  return { mime: m[1].toLowerCase(), buf: Buffer.from(m[2], 'base64') }
+}
+
+function extOfMime(mime) {
+  if (mime === 'application/pdf') return 'pdf'
+  if (mime === 'image/png') return 'png'
+  if (mime === 'image/bmp') return 'bmp'
+  return 'jpg'
 }
 
 export function saveImage(buf, mime) {
-  const ext = mime === 'image/png' ? 'png' : 'jpg'
+  const ext = extOfMime(mime)
   const name = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`
   writeFileSync(join(UPLOAD_DIR, name), buf)
   return { url: `/uploads/${name}`, filename: name, mime, buf }
@@ -41,34 +54,58 @@ export function saveImage(buf, mime) {
 export function loadImage(url) {
   const name = url.replace(/^\/uploads\//, '')
   const buf = readFileSync(join(UPLOAD_DIR, name))
-  const mime = extname(name).toLowerCase() === '.png' ? 'image/png' : 'image/jpeg'
+  const ext = extname(name).toLowerCase()
+  let mime = 'image/jpeg'
+  if (ext === '.png') mime = 'image/png'
+  if (ext === '.bmp') mime = 'image/bmp'
+  if (ext === '.pdf') mime = 'application/pdf'
   return { filename: name, mime, buf }
 }
 
-// ===== v2 响应 → 内部统一结构 =====
-// 识别服务可能返回多张票据（invoices 数组），这里按张映射，不再只取第一张
-// 字段级置信度：服务返回 fields 时以字段为准，否则用整体分档兜底
+// ===== 识别响应 → 内部统一结构（camelCase） =====
+// 新接口的 invoices[] 可能有多张（一图多订单），这里按张映射
+// 明细保持后端口径：amount = netAmount + taxAmount，前端只展示不改写
 function mapInvoice(inv = {}) {
   const details = (inv.items || []).map((d) => ({
     name: d.name,
     quantity: d.quantity ?? null,
     unit: d.unit || null,
     unitPrice: d.unit_price ?? null,
+    netAmount: d.net_amount ?? null,
+    taxAmount: d.tax_amount ?? 0,
     amount: d.amount ?? null,
     confidence: d.confidence ?? null,
   }))
-  // 消费明细摘要：多行取首行 + "等N项"，单行取明细名，否则用商户名
+  // 消费明细摘要：后端已生成时直接用；老接口没给就按“首行 等N项”兜底
   const firstName = details[0]?.name
-  const description = details.length > 1
+  const fallbackDesc = details.length > 1
     ? (firstName ? `${firstName} 等${details.length}项` : inv.merchant_name || '未识别到明细')
     : (firstName || inv.merchant_name || '未识别到明细')
+
   return {
     date: inv.date || null,
+    dateRaw: inv.date_raw || null,
     merchantName: inv.merchant_name || null,
-    unitPrice: details.length === 1 ? details[0].unitPrice : null,
+    merchantNameZh: inv.merchant_name_zh || null,
+    invoiceNo: inv.invoice_no || null,
+    receiptNum: inv.receipt_num || null,
+    taxId: inv.tax_id || null,
+    taxIdType: inv.tax_id_type || null,
+    // null 表示该国没有公开校验算法，不能当成“校验失败”
+    taxIdValid: inv.tax_id_valid ?? null,
+    paymentMethod: inv.payment_method || null,
+    handwrittenNotes: Array.isArray(inv.handwritten_notes) ? inv.handwritten_notes : [],
+    unitPrice: inv.unit_price ?? null,
+    quantity: inv.quantity ?? null,
     total: Number.isFinite(Number(inv.total_amount)) ? Number(inv.total_amount) : null,
+    taxAmount: inv.tax_amount ?? null,
+    taxSource: inv.tax_source || null,
+    taxRoundingDiff: inv.tax_rounding_diff ?? null,
+    taxInfo: inv.tax_info || null,
+    description: inv.description || fallbackDesc,
     details,
-    description,
+    purpose: inv.purpose ?? null,
+    remark: inv.remark ?? null,
   }
 }
 
@@ -76,45 +113,35 @@ export function mapExtract(data) {
   const invoiceList = Array.isArray(data?.invoices) ? data.invoices : []
   const invoices = invoiceList.map(mapInvoice)
   const level = data?.confidence_level || null
-  const score = LEVEL_SCORE[level] ?? null
-  // fields: { date: {value, confidence, bbox}, merchant: {...} } —— 字段级置信度
+  const score = data?.confidence_score ?? LEVEL_SCORE[level] ?? null
+  // fields: { date: {value, confidence}, merchant: {...} } —— 后端按确定性校验推导，比整体自评可信
   const fields = data?.fields && typeof data.fields === 'object' ? data.fields : null
   return {
+    country: data?.country || null,
+    countryConfidence: data?.country_confidence || null,
+    countryEvidence: Array.isArray(data?.country_evidence) ? data.country_evidence : [],
     currency: data?.currency || null,
+    documentType: data?.document_type || null,
+    expenseType: data?.expense_type || null,
+    expenseTypeLabel: data?.expense_type_label || null,
+    expenseTypeConfidence: data?.expense_type_confidence || null,
     confidenceLevel: level,
     confidenceScore: score,
-    reviewStatus: LEVEL_STATUS[level] || null,
-    confidenceSource: fields ? 'field' : 'document',
+    reviewStatus: data?.review_status || LEVEL_STATUS[level] || null,
+    confidenceSource: data?.confidence_source || (fields ? 'field' : 'document'),
     fields,
+    promptVersion: data?.prompt_version || null,
+    imageSha256: data?.image_sha256 || null,
     warnings: Array.isArray(data?.warnings) ? data.warnings : [],
+    timingInfo: data?.timing_info || null,
     invoices,
     raw: data,
   }
 }
 
-// ===== 真实识别：multipart/form-data 转发 8080（files同名part重复1-5次，顺序即拼接顺序） =====
-// token：透传浏览器带来的JWT（产品模式下识别接口需登录）
-export async function callExtract(files, type, country, currency, token) {
-  const fd = new FormData()
-  for (const f of files) {
-    fd.append('files', new Blob([f.buf], { type: f.mime }), f.filename)
-  }
-  fd.append('feeType', FEE_TYPE_CODE[type])
-  fd.append('country', String(country).toUpperCase())
-  if (currency) fd.append('currency', String(currency).toUpperCase()) // 可选，前端已知币种显式传更稳
-  const res = await fetch(EXTRACT_URL, {
-    method: 'POST',
-    body: fd,
-    headers: token ? { Authorization: token.startsWith('Bearer') ? token : `Bearer ${token}` } : undefined,
-    signal: AbortSignal.timeout(EXTRACT_TIMEOUT),
-  })
-  if (res.status === 401) {
-    const err = new Error('登录已过期，请重新登录')
-    err.status = 401
-    throw err
-  }
-  const json = await res.json().catch(() => null)
-  if (!json) throw new Error(`识别服务响应异常(HTTP ${res.status})`)
+// 统一校验响应：code 必须为 200（业务失败也是 HTTP 200 + code=500）
+function readOcrJson(json, httpStatus) {
+  if (!json) throw new Error(`识别服务响应异常(HTTP ${httpStatus})`)
   if (json.code !== 200) throw new Error(json.msg || `识别服务错误(${json.code})`)
   const ocr = mapExtract(json.data)
   if (!ocr.invoices.length) throw new Error('识别服务未返回票据')
@@ -122,10 +149,68 @@ export async function callExtract(files, type, country, currency, token) {
   return ocr
 }
 
+function authHeader(token) {
+  if (!token) return undefined
+  return { Authorization: token.startsWith('Bearer') ? token : `Bearer ${token}` }
+}
+
+// ===== 新接口：单文件，无业务参数 =====
+export async function callVoucher(file, token) {
+  const fd = new FormData()
+  fd.append('file', new Blob([file.buf], { type: file.mime }), file.filename)
+
+  const res = await fetch(VOUCHER_URL, {
+    method: 'POST',
+    body: fd,
+    headers: authHeader(token),
+    signal: AbortSignal.timeout(OCR_TIMEOUT),
+  })
+  if (res.status === 401) {
+    const err = new Error('登录已过期，请重新登录')
+    err.status = 401
+    throw err
+  }
+  return readOcrJson(await res.json().catch(() => null), res.status)
+}
+
+// ===== 老接口：1-5 段拼接，调用方传国家/费用类型 =====
+export async function callExtract(files, type, country, currency, token) {
+  const fd = new FormData()
+  for (const f of files) {
+    fd.append('files', new Blob([f.buf], { type: f.mime }), f.filename)
+  }
+  fd.append('feeType', FEE_TYPE_CODE[type])
+  fd.append('country', String(country).toUpperCase())
+  if (currency) fd.append('currency', String(currency).toUpperCase())
+
+  const res = await fetch(EXTRACT_URL, {
+    method: 'POST',
+    body: fd,
+    headers: authHeader(token),
+    signal: AbortSignal.timeout(OCR_TIMEOUT),
+  })
+  if (res.status === 401) {
+    const err = new Error('登录已过期，请重新登录')
+    err.status = 401
+    throw err
+  }
+  return readOcrJson(await res.json().catch(() => null), res.status)
+}
+
+// ===== 识别入口：按灰度开关与文件数自动选接口 =====
+// 新接口只收一个文件；多段长票拼接仍走老接口（老接口行为未变）
+export async function callOcr(files, { type, country, currency, token } = {}) {
+  const singleFile = files.length === 1
+  if (API_MODE === 'voucher' && singleFile) {
+    return callVoucher(files[0], token)
+  }
+  return callExtract(files, type, country, currency, token)
+}
+
 // mock降级仅演示模式开启（OCR_MOCK=1） 产品模式识别失败如实报错
 export const MOCK_ENABLED = process.env.OCR_MOCK === '1'
 
-// ===== 模拟识别预设（8080不可用时兜底，结构对齐 v2 映射后的 ocr 格式） =====
+// ===== 模拟识别预设（8080不可用时兜底，结构对齐映射后的 ocr 格式） =====
 // mkMock：补全默认字段，预设只写差异部分
 function mkMock(m) {
   const level = m.level || 'high'
@@ -488,20 +573,51 @@ const FALLBACK = mkMock({
 export function mockOcr(country, type) {
   const p = PRESETS[`${country}+${type}`] || FALLBACK
   return {
+    country: country || null,
+    countryConfidence: country ? 'high' : null,
+    countryEvidence: [],
     currency: p.currency,
+    documentType: 'receipt',
+    expenseType: type || null,
+    expenseTypeLabel: null,
+    expenseTypeConfidence: type ? 'high' : null,
     confidenceLevel: p.confidenceLevel,
     confidenceScore: p.confidenceScore,
     reviewStatus: p.reviewStatus,
     confidenceSource: 'document',
+    promptVersion: 'mock',
+    imageSha256: null,
+    timingInfo: null,
     fields: null,
     warnings: p.warnings || [],
     invoices: [{
       date: p.date,
+      dateRaw: null,
       merchantName: p.merchantName,
+      merchantNameZh: null,
+      invoiceNo: null,
+      receiptNum: null,
+      taxId: null,
+      taxIdType: null,
+      taxIdValid: null,
+      paymentMethod: null,
+      handwrittenNotes: [],
       total: p.total,
+      taxAmount: null,
+      taxSource: 'none',
+      taxRoundingDiff: null,
+      taxInfo: null,
       unitPrice: p.unitPrice,
-      details: p.details,
+      quantity: null,
+      // 老预设只有含税金额，这里补成三列口径：净额=金额、税额=0
+      details: (p.details || []).map((d) => ({
+        ...d,
+        netAmount: d.netAmount ?? d.amount ?? null,
+        taxAmount: d.taxAmount ?? 0,
+      })),
       description: p.description,
+      purpose: null,
+      remark: null,
     }],
     raw: { mock: true },
   }

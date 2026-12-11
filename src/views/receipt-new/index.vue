@@ -5,7 +5,9 @@ import { showToast } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import CountryPicker from '@/components/common/CountryPicker.vue'
 import { typeInfo, typeActions } from '@/config/expenseTypes'
-import { fileToCompressedDataUrl } from '@/utils/image'
+import {
+  fileToCompressedDataUrl, fileToDataUrl, isAcceptedFile, isPdfDataUrl, isPdfFile, MAX_UPLOAD_BYTES,
+} from '@/utils/image'
 import { api } from '@/services/api'
 import { useReceiptStore } from '@/stores/receipt'
 
@@ -25,18 +27,52 @@ const cur = computed(() => COUNTRIES[country.value])
 const curType = computed(() => typeInfo(type.value))
 
 // 多选/追加分段（可多次选择累计，超限截断提示）
-function onPickImage(e) {
+// PDF 只能单独上传（多页按同一张票据识别），不能与拍照分段混用
+async function onPickImage(e) {
   const files = Array.from(e.target.files || [])
   e.target.value = '' // 允许重复选择同一文件
   if (!files.length) return
+
+  const picked = []
+  for (const file of files) {
+    if (!isAcceptedFile(file)) {
+      showToast(`${file.name} 格式不支持（仅 jpg / png / bmp / pdf）`)
+      continue
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      showToast(`${file.name} 超过 10MB，请压缩或重新导出`)
+      continue
+    }
+    picked.push(file)
+  }
+  if (!picked.length) return
+
+  // PDF 分支：独占一张票
+  if (picked.some(isPdfFile)) {
+    if (picked.length > 1 || images.value.length) {
+      showToast('PDF 只能单独上传，请先删除已选文件')
+      return
+    }
+    images.value = [await fileToDataUrl(picked[0])]
+    staged.value = null
+    showToast('已添加 PDF（多页按同一张票据识别）')
+    return
+  }
+
+  // 已选 PDF 时不能再追加图片分段
+  if (images.value.length && isPdfDataUrl(images.value[0])) {
+    showToast('已选择 PDF，如需分段拍照请先删除')
+    return
+  }
+
   const remain = SEGMENT_LIMIT - images.value.length
   if (remain <= 0) return showToast(`分段文件超出上限：最多支持${SEGMENT_LIMIT}张`)
-  if (files.length > remain) showToast(`超出上限已截取前${remain}张（最多${SEGMENT_LIMIT}张）`)
-  Promise.all(files.slice(0, remain).map((f) => fileToCompressedDataUrl(f, 1280, 0.85))).then((urls) => {
-    images.value.push(...urls)
-    staged.value = null // 图片已变更：下次识别将重新暂存（原queued票据留存票据库可重试）
-    showToast(`已添加${urls.length}张（共${images.value.length}张分段）`)
-  })
+  if (picked.length > remain) showToast(`超出上限已截取前${remain}张（最多${SEGMENT_LIMIT}张）`)
+
+  const urls = await Promise.all(picked.slice(0, remain).map((f) => fileToCompressedDataUrl(f, 1280, 0.85)))
+  images.value.push(...urls)
+  staged.value = null // 图片已变更：下次识别将重新暂存（原queued票据留存票据库可重试）
+  showToast(`已添加${urls.length}张（共${images.value.length}张分段）`)
 }
 
 function removeImage(i) {
@@ -107,21 +143,25 @@ async function startRecognize() {
         <div v-if="!images.length" class="upload-zone" @click="$refs.fileInput.click()">
           <span class="upload-icon">📷</span>
           <div class="upload-text">拍照或上传票据图片</div>
-          <div class="upload-hint">支持 JPG / PNG，最大10MB</div>
+          <div class="upload-hint">支持 JPG / PNG / BMP / PDF，单个文件最大10MB</div>
           <div class="upload-hint">长票据可分段拍摄，最多5张，按添加顺序拼接</div>
+          <div class="upload-hint">PDF 只能单独上传，多页会按同一张票据识别</div>
         </div>
         <!-- 分段缩略图（横滑，序号=拼接顺序 top→bottom） -->
         <div v-else class="seg-list">
           <div v-for="(img, i) in images" :key="i" class="seg-item">
-            <img :src="img" :alt="`分段${i + 1}`">
+            <div v-if="isPdfDataUrl(img)" class="seg-pdf">PDF</div>
+            <img v-else :src="img" :alt="`分段${i + 1}`">
             <span class="seg-idx">{{ i + 1 }}</span>
             <button class="seg-del" type="button" @click="removeImage(i)">✕</button>
           </div>
           <button v-if="images.length < SEGMENT_LIMIT" class="seg-add" type="button" @click="$refs.fileInput.click()">＋</button>
         </div>
         <!-- 不设 capture：手机上会弹出“拍照 / 相册 / 文件”选择，而不是直接强制打开相机 -->
-        <input ref="fileInput" type="file" accept="image/*" multiple class="hidden" @change="onPickImage">
+        <input ref="fileInput" type="file" accept="image/*,.pdf" multiple class="hidden" @change="onPickImage">
       </div>
+
+      <div class="form-hint">未选国家或费用类型也没关系，识别结果会以票面为准自动更正。</div>
 
       <button class="btn btn-primary btn-lg" :disabled="!images.length" @click="startRecognize">🔍 开始识别</button>
     </div>
@@ -182,6 +222,21 @@ async function startRecognize() {
   flex: 0 0 84px; height: 84px;
   border: 1.5px dashed var(--border-light); border-radius: var(--radius-sm);
   background: none; color: var(--text-tertiary); font-size: 24px; cursor: pointer;
+}
+
+/* PDF 用文字块占位，图片标签渲染不了 PDF */
+.seg-pdf {
+  width: 84px; height: 84px; display: flex; align-items: center; justify-content: center;
+  border-radius: var(--radius-sm); border: 1px solid var(--border-light);
+  background: #f5f7fa; color: var(--text-secondary);
+  font-size: 13px; font-weight: 700; letter-spacing: 1px;
+}
+
+.form-hint {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  line-height: 1.6;
+  margin-top: 4px;
 }
 
 /* 选择型输入框（下拉箭头视觉） */
