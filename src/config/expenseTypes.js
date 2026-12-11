@@ -1,4 +1,4 @@
-// 费用类型枚举（BR-102）：
+// 消费类型枚举（BR-102）：
 // lodging/meal/transport/material 对接8080接口枚举；
 // communication通讯费、living生活费为本地扩展类型（8080四选一不支持，服务端映射为MEAL走通用要素提取）；
 // other其它费：8080 feeType=OTHER

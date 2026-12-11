@@ -610,7 +610,7 @@ body {
   border-color: var(--primary);
 }
 
-/* ===== 费用类型标签（M5筛选多选，超出自动换行） ===== */
+/* ===== 消费类型标签（M5筛选多选，超出自动换行） ===== */
 .type-tabs {
   display: flex;
   flex-wrap: wrap;

@@ -94,7 +94,7 @@ export function generateOpinions(list, round = 1) {
       }))
     }
 
-    // 2) 金额超标：按国家 × 费用类型的费用标准
+    // 2) 金额超标：按国家 × 消费类型的费用标准
     const standard = standardOf(receipt.country, receipt.expense_type)
     if (standard) {
       const limit = standard.period === 'per_day' ? standard.limit_amount : standard.limit_amount

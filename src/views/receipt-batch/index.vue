@@ -13,7 +13,8 @@ const router = useRouter()
 const receiptStore = useReceiptStore()
 
 const country = ref('PH')
-const type = ref('living')
+// 消费类型默认不选：识别后由模型判定，业务员也可手动指定
+const type = ref('')
 // 批量上限与方案一致：50 张/次
 const BATCH_LIMIT = 50
 // 每张图 = 一张独立票据，同时带上感知指纹供服务端查重
@@ -28,7 +29,7 @@ const progress = ref({ total: 0, done: 0, failed: 0, finished: false, items: [] 
 let timer = null
 
 const cur = computed(() => COUNTRIES[country.value])
-const curType = computed(() => typeInfo(type.value))
+const typeLabel = computed(() => (type.value ? `${typeInfo(type.value).icon} ${typeInfo(type.value).label}` : '未选择（识别后自动判定）'))
 const percent = computed(() =>
   progress.value.total ? Math.round((progress.value.done / progress.value.total) * 100) : 0
 )
@@ -204,11 +205,12 @@ function resetBatch() {
             <input class="form-input plain" :value="`${cur.currency} ${cur.name}`" readonly>
           </div>
           <div class="form-group" style="margin-bottom:0">
-            <label class="form-label">费用类型（全部票据共用）</label>
+            <label class="form-label">消费类型（全部票据共用）</label>
             <input
               class="form-input picker-input"
+              :class="{ placeholder: !type }"
               readonly
-              :value="`${curType.icon} ${curType.label}`"
+              :value="typeLabel"
               @click="typePickerShow = true"
             >
           </div>
@@ -247,7 +249,7 @@ function resetBatch() {
 
     <van-action-sheet
       v-model:show="typePickerShow"
-      description="选择费用类型"
+      description="选择消费类型"
       :actions="typeActions"
       cancel-text="取消"
       @select="(a) => { type = a.key; typePickerShow = false }"
@@ -315,5 +317,9 @@ function resetBatch() {
   background-repeat: no-repeat;
   background-position: right 12px center;
   cursor: pointer;
+}
+/* 未选择时用浅色占位文案，和已选状态区分 */
+.picker-input.placeholder {
+  color: var(--text-tertiary);
 }
 </style>

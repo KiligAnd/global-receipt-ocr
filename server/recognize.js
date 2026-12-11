@@ -9,7 +9,7 @@ import { toMinor } from './money.js'
 import { mapReceipt } from './mapper.js'
 import { COUNTRIES } from '../src/config/countries.js'
 
-// 识别服务可能给出的费用类型（小写词表，与库内取值一致）
+// 识别服务可能给出的消费类型（小写词表，与库内取值一致）
 const EXPENSE_TYPES = ['lodging', 'meal', 'transport', 'material', 'communication', 'living', 'other']
 
 // 失败重试的退避间隔（毫秒）：5s / 15s / 30s
@@ -34,8 +34,14 @@ export function userFacingError(error) {
   if (/仅支持|不支持/.test(msg) && /格式/.test(msg)) return { code: 'UNSUPPORTED_FORMAT', text: msg, retry: false }
   if (/文件解析失败|加密/.test(msg)) return { code: 'DOC_PARSE_FAILED', text: msg, retry: false }
   if (/Required part 'file'/.test(msg)) return { code: 'BAD_REQUEST', text: '识别请求参数异常，请稍后重试', retry: false }
+  // 后端把整段响应原文拼进异常里，这类解析错误重试也不会变，给业务员一句能照做的提示
+  if (/返回结果解析失败/.test(msg)) {
+    return { code: 'OCR_PARSE_ERROR', text: '识别服务返回数据异常（明细过多或内容过长），请拆分票据后重试', retry: false }
+  }
   if (/响应异常|错误\(5|502|503/.test(msg)) return { code: 'SERVICE_DOWN', text: '识别服务暂不可用，稍后自动重试', retry: true }
-  return { code: 'OCR_FAILED', text: msg || '识别失败，请稍后重试', retry: true }
+  // 兜底文案截断：后端异常里可能带整段响应原文（上万字），不能直接塞给页面
+  const short = msg.length > 120 ? `${msg.slice(0, 120)}…` : msg
+  return { code: 'OCR_FAILED', text: short || '识别失败，请稍后重试', retry: true }
 }
 
 export function imagesOf(receiptId) {
@@ -89,7 +95,7 @@ function resolveCountry(candidate, fallback) {
   return COUNTRIES[code] ? code : fallback
 }
 
-// 费用类型只认小写词表，其它值一律退回暂存值
+// 消费类型只认小写词表，其它值一律退回暂存值
 function resolveExpenseType(candidate, fallback) {
   if (!candidate) return fallback
   const key = String(candidate).toLowerCase()
@@ -127,7 +133,7 @@ export function replaceReceiptDetails(receiptId, details, currency) {
 }
 
 // 把一张票的识别结果写入票据行
-// 国家/币种/费用类型以识别结果为准，识别为空时回退暂存时业务员选的值
+// 国家/币种/消费类型以识别结果为准，识别为空时回退暂存时业务员选的值
 function writeInvoice(receiptId, invoice, ocr, ctx) {
   db.prepare(`
     UPDATE receipts SET
@@ -291,7 +297,7 @@ export async function recognizeOne(receiptId, options = {}) {
   let ocr = null
   try {
     const files = images.map((img) => loadImage(`/uploads/${img.file_name}`))
-    // 新接口单文件、不传国家与费用类型；多段拼接走老接口（由 callOcr 内部判定）
+    // 新接口单文件、不传国家与消费类型；多段拼接走老接口（由 callOcr 内部判定）
     ocr = await callOcr(files, {
       type: row.expense_type,
       country: row.country,
@@ -344,8 +350,10 @@ export async function recognizeOne(receiptId, options = {}) {
     currency,
     country,
     expenseType,
-    // 暂存时业务员选的类型，确认页据此提示“识别为 X，是否更正”
-    expenseTypeSelected: row.expense_type,
+    // 暂存时业务员选的消费类型：'' 表示明确没选（确认页不提示差异），NULL 是老数据按库内值兜底
+    expenseTypeSelected: row.expense_type_selected === ''
+      ? null
+      : (row.expense_type_selected || row.expense_type),
   }
   writeInvoice(row.id, primary, ocr, ctx)
   const splits = splitExtraInvoices(row, ocr, ctx)

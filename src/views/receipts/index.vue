@@ -817,12 +817,12 @@ async function deleteActive() {
       @select="(a) => batchAssign(a.tripId)"
     />
 
-    <!-- 批量改费用类型 -->
+    <!-- 批量改消费类型 -->
     <van-action-sheet
       v-model:show="showTypePicker"
       :actions="typeActions"
       cancel-text="取消"
-      description="调整选中票据的费用类型"
+      description="调整选中票据的消费类型"
       @select="(a) => batchChangeType(a.key)"
     />
 

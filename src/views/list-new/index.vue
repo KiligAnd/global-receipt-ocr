@@ -280,7 +280,7 @@ function goBack() {
             </div>
           </div>
           <div class="form-group" style="margin-bottom:0">
-            <label class="form-label">费用类型（多选）</label>
+            <label class="form-label">消费类型（多选）</label>
             <div class="type-tabs">
               <button
                 v-for="t in EXPENSE_TYPES" :key="t.key" type="button"

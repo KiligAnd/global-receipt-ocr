@@ -47,7 +47,7 @@ router.post('/recognize', async (req, res) => {
     }
 
     // 2. 真实识别（带登录态；401直接透传要求重登录；其余失败在mock模式下才降级）
-    // 新接口只需一个文件、不传国家与费用类型；老接口仍要求国家与费用类型
+    // 新接口只需一个文件、不传国家与消费类型；老接口仍要求国家与消费类型
     let ocr = null
     let extractError = null
     const canCall = API_MODE === 'voucher' ? files.length === 1 : !!(country && FEE_TYPE_CODE[type])

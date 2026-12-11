@@ -125,7 +125,7 @@ const DOC_TYPE_LABELS = {
 }
 const documentTypeLabel = computed(() => DOC_TYPE_LABELS[ocr.value.documentType] || null)
 
-// ===== 国家 / 费用类型 =====
+// ===== 国家 / 消费类型 =====
 const countryLabel = computed(() => {
   if (!form.country) return '未识别，请选择'
   const c = COUNTRIES[form.country]
@@ -298,7 +298,7 @@ function applyDraft() {
   form.purpose = r.purpose || ''
   form.remark = r.remark || ''
   form.country = r.country || ''
-  // 费用类型：优先模型建议，其次暂存值，最后兜底“其它”
+  // 消费类型：优先模型建议，其次暂存值，最后兜底“其它”
   const candidate = r.expenseType || r.expenseTypeOcr || r.expenseTypeSelected
   form.expenseType = EXPENSE_TYPES.some((t) => t.key === candidate) ? candidate : 'other'
 
@@ -413,7 +413,7 @@ async function confirmReceipt() {
         </ul>
       </div>
 
-      <!-- 国家 / 币种 / 费用类型：识别结果优先，允许业务员更正 -->
+      <!-- 国家 / 币种 / 消费类型：识别结果优先，允许业务员更正 -->
       <div class="card fade-up d1">
         <div class="form-group">
           <label class="form-label">
@@ -435,7 +435,7 @@ async function confirmReceipt() {
         </div>
         <div class="form-group" style="margin-bottom:0">
           <label class="form-label">
-            费用类型
+            消费类型
             <span v-if="ocr.expenseTypeConfidence" class="conf-tag" :class="`conf-${ocr.expenseTypeConfidence}`">
               建议置信 {{ ocr.expenseTypeConfidence }}
             </span>
@@ -651,7 +651,7 @@ async function confirmReceipt() {
 
     <van-action-sheet
       v-model:show="showTypePicker"
-      description="选择费用类型"
+      description="选择消费类型"
       :actions="typeActions"
       cancel-text="取消"
       @select="(a) => { form.expenseType = a.key; showTypePicker = false }"

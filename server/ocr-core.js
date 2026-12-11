@@ -7,15 +7,15 @@ export const UPLOAD_DIR = resolve(process.cwd(), 'uploads')
 mkdirSync(UPLOAD_DIR, { recursive: true })
 
 // ===== 识别服务地址与灰度开关 =====
-// voucher：新接口 /voucher/recognition，单文件，国家/币种/费用类型由模型推断
-// legacy ：老接口 /invoice/extract，1-5 段拼接，调用方传国家与费用类型
+// voucher：新接口 /voucher/recognition，单文件，国家/币种/消费类型由模型推断
+// legacy ：老接口 /invoice/extract，1-5 段拼接，调用方传国家与消费类型
 // 两套接口并存，改环境变量并重启即可回滚
 export const VOUCHER_URL = process.env.OCR_VOUCHER_URL || 'http://localhost:8080/voucher/recognition'
 export const EXTRACT_URL = process.env.OCR_EXTRACT_URL || 'http://localhost:8080/invoice/extract'
 export const API_MODE = process.env.OCR_API_MODE === 'legacy' ? 'legacy' : 'voucher'
 const OCR_TIMEOUT = 60000
 
-// 前端费用类型key → 8080接口枚举（LODGING/MEAL/TRANSPORT/MATERIAL 四选一）
+// 前端消费类型key → 8080接口枚举（LODGING/MEAL/TRANSPORT/MATERIAL 四选一）
 // communication通讯费、living生活费为本地扩展类型：映射为MEAL走通用核心要素提取
 // （实测话费/超市等杂费票据模型可正常识别，fee_type回传值在映射层忽略，前端展示自己的类型标签）
 export const FEE_TYPE_CODE = { lodging: 'LODGING', meal: 'MEAL', transport: 'TRANSPORT', material: 'MATERIAL', communication: 'MEAL', living: 'MEAL', other: 'OTHER' }
@@ -173,7 +173,7 @@ export async function callVoucher(file, token) {
   return readOcrJson(await res.json().catch(() => null), res.status)
 }
 
-// ===== 老接口：1-5 段拼接，调用方传国家/费用类型 =====
+// ===== 老接口：1-5 段拼接，调用方传国家/消费类型 =====
 export async function callExtract(files, type, country, currency, token) {
   const fd = new FormData()
   for (const f of files) {

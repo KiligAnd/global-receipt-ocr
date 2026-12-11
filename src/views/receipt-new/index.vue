@@ -15,7 +15,8 @@ const router = useRouter()
 const receiptStore = useReceiptStore()
 
 const country = ref('PH')
-const type = ref('living')
+// 消费类型默认不选：由国家/币种无关的模型识别后再判定，业务员也可手动指定
+const type = ref('')
 const SEGMENT_LIMIT = 5
 const images = ref([])          // 压缩后的dataURL数组（顺序=拼接顺序 top→bottom）
 const staged = ref(null)        // 已暂存的queued票据（识别失败重试不重复暂存；图片变更时重置）
@@ -24,7 +25,7 @@ const countryPickerShow = ref(false)
 const typePickerShow = ref(false)
 
 const cur = computed(() => COUNTRIES[country.value])
-const curType = computed(() => typeInfo(type.value))
+const typeLabel = computed(() => (type.value ? `${typeInfo(type.value).icon} ${typeInfo(type.value).label}` : '未选择（识别后自动判定）'))
 
 // 多选/追加分段（可多次选择累计，超限截断提示）
 // PDF 只能单独上传（多页按同一张票据识别），不能与拍照分段混用
@@ -128,11 +129,12 @@ async function startRecognize() {
           <input class="form-input plain" :value="`${cur.currency} ${cur.name}`" readonly>
         </div>
         <div class="form-group" style="margin-bottom:0">
-          <label class="form-label">费用类型</label>
+          <label class="form-label">消费类型</label>
           <input
             class="form-input picker-input"
+            :class="{ placeholder: !type }"
             readonly
-            :value="`${curType.icon} ${curType.label}`"
+            :value="typeLabel"
             @click="typePickerShow = true"
           >
         </div>
@@ -161,7 +163,7 @@ async function startRecognize() {
         <input ref="fileInput" type="file" accept="image/*,.pdf" multiple class="hidden" @change="onPickImage">
       </div>
 
-      <div class="form-hint">未选国家或费用类型也没关系，识别结果会以票面为准自动更正。</div>
+      <div class="form-hint">未选国家或消费类型也没关系，识别结果会以票面为准自动更正。</div>
 
       <button class="btn btn-primary btn-lg" :disabled="!images.length" @click="startRecognize">🔍 开始识别</button>
     </div>
@@ -170,7 +172,7 @@ async function startRecognize() {
 
     <van-action-sheet
       v-model:show="typePickerShow"
-      description="选择费用类型"
+      description="选择消费类型"
       :actions="typeActions"
       cancel-text="取消"
       @select="(a) => { type = a.key; typePickerShow = false }"
@@ -246,5 +248,9 @@ async function startRecognize() {
   background-repeat: no-repeat;
   background-position: right 12px center;
   cursor: pointer;
+}
+/* 未选择时用浅色占位文案，和已选状态区分 */
+.picker-input.placeholder {
+  color: var(--text-tertiary);
 }
 </style>

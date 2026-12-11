@@ -33,13 +33,17 @@ router.post('/', (req, res) => {
 
   const actor = resolveActor(db, req)
   const currency = currencyOfCountry(country)
+  // 消费类型允许不选：先落占位值 other，识别后由票面覆盖；'' 记录“业务员没选”
+  const selectedType = ['lodging', 'meal', 'transport', 'material', 'communication', 'living', 'other'].includes(type) ? type : ''
+  const expenseType = selectedType || 'other'
   const insImage = db.prepare(`
     INSERT INTO receipt_images (id, receipt_id, seq, file_name, mime, size_bytes, width, height, sha256, phash, created_at)
     VALUES (?, ?, 0, ?, ?, ?, NULL, NULL, ?, ?, ?)
   `)
   const insReceipt = db.prepare(`
-    INSERT INTO receipts (id, num, owner_id, batch_id, country, currency, expense_type, status, description, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', '待识别', ?, ?)
+    INSERT INTO receipts (id, num, owner_id, batch_id, country, currency, expense_type, expense_type_selected,
+      status, description, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', '待识别', ?, ?)
   `)
 
   let batch = null
@@ -53,7 +57,7 @@ router.post('/', (req, res) => {
         db.prepare(`
           INSERT INTO batches (id, num, owner_id, country, expense_type, total_count, status, created_at)
           VALUES (?, ?, ?, ?, ?, ?, 'running', ?)
-        `).run(batchId, num, actor.id, String(country).toUpperCase(), type, images.length, Date.now())
+        `).run(batchId, num, actor.id, String(country).toUpperCase(), expenseType, images.length, Date.now())
         return db.prepare('SELECT * FROM batches WHERE id = ?').get(batchId)
       })
 
@@ -61,7 +65,7 @@ router.post('/', (req, res) => {
       images.forEach((dataUrl, i) => {
         const id = randomUUID()
         const row = insertWithNum('RC', 'receipts', (num) => {
-          insReceipt.run(id, num, actor.id, batch.id, String(country).toUpperCase(), currency, type, Date.now(), Date.now())
+          insReceipt.run(id, num, actor.id, batch.id, String(country).toUpperCase(), currency, expenseType, selectedType, Date.now(), Date.now())
           return db.prepare('SELECT * FROM receipts WHERE id = ?').get(id)
         })
         // 图片在此处才落盘：解析失败的图直接让整批失败，避免产生无图票据

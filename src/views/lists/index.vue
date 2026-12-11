@@ -228,7 +228,7 @@ const REJECT_LABELS = {
   amount_error: '金额有误',
   duplicate: '重复票据',
   missing_attachment: '缺附件',
-  wrong_type: '费用类型错误',
+  wrong_type: '消费类型错误',
   rate_abnormal: '汇率异常',
   other: '其他',
 }

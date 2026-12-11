@@ -131,9 +131,11 @@ router.post('/stage', (req, res) => {
     return res.status(400).json({ success: false, error: '缺少票据图片' })
   }
 
-  // 新接口不要求先选国家与费用类型：没选就先用占位值入库，识别后由票面覆盖
+  // 新接口不要求先选国家与消费类型：没选就先用占位值入库，识别后由票面覆盖
+  // 是否真的选过要单独记下来（'' 表示业务员没选），确认页据此决定要不要提示差异
   const countryCode = String(country || 'CN').toUpperCase()
-  const expenseType = EXPENSE_TYPES.includes(type) ? type : 'other'
+  const selectedType = EXPENSE_TYPES.includes(type) ? type : ''
+  const expenseType = selectedType || 'other'
 
   // PDF 只能单独识别（多页按同一张票据处理），不允许和拍照分段混在一起
   const hasPdf = images.some((img) => /^data:application\/pdf/i.test(String(img)))
@@ -157,9 +159,10 @@ router.post('/stage', (req, res) => {
       const id = randomUUID()
       const row = insertWithNum('RC', 'receipts', (num) => {
         db.prepare(`
-          INSERT INTO receipts (id, num, owner_id, country, currency, expense_type, status, description, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, 'queued', '待识别', ?, ?)
-        `).run(id, num, actor.id, countryCode, currency, expenseType, now(), now())
+          INSERT INTO receipts (id, num, owner_id, country, currency, expense_type, expense_type_selected,
+            status, description, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', '待识别', ?, ?)
+        `).run(id, num, actor.id, countryCode, currency, expenseType, selectedType, now(), now())
         return db.prepare('SELECT * FROM receipts WHERE id = ?').get(id)
       })
       const phashesArr = group.phash ? [group.phash] : null
@@ -243,7 +246,7 @@ function confirmOne(id, payload, actor) {
     throw err
   }
 
-  // 国家与费用类型：确认页可改（识别不出来时需要业务员补），非法值一律回退库内值
+  // 国家与消费类型：确认页可改（识别不出来时需要业务员补），非法值一律回退库内值
   const targetCountry = asIs
     ? row.country
     : (COUNTRIES[String(payload.country || row.country).toUpperCase()]
@@ -416,7 +419,7 @@ router.post('/batch-confirm', (req, res) => {
   res.json({ success: true, data: { ok, failed } })
 })
 
-// 批量调整费用类型
+// 批量调整消费类型
 router.post('/batch-expense-type', (req, res) => {
   const { ids, expenseType } = req.body || {}
   if (!Array.isArray(ids) || !ids.length) {
@@ -424,7 +427,7 @@ router.post('/batch-expense-type', (req, res) => {
   }
   const valid = ['lodging', 'meal', 'transport', 'material', 'communication', 'living', 'other']
   if (!valid.includes(expenseType)) {
-    return res.status(400).json({ success: false, error: '费用类型无效' })
+    return res.status(400).json({ success: false, error: '消费类型无效' })
   }
   const actor = resolveActor(db, req)
   let updated = 0

@@ -155,8 +155,8 @@ CREATE TABLE IF NOT EXISTS receipts (
   document_type           TEXT,   -- invoice/receipt/e_invoice/order_screenshot/bank_slip/other
   country_confidence      TEXT,
   country_evidence        TEXT,   -- JSON 数组：判定依据
-  expense_type_ocr        TEXT,   -- 模型建议的费用类型
-  expense_type_selected   TEXT,   -- 暂存时业务员选择的费用类型（用于对比提示）
+  expense_type_ocr        TEXT,   -- 模型建议的消费类型
+  expense_type_selected   TEXT,   -- 暂存时业务员选择的消费类型（用于对比提示）
   expense_type_confidence TEXT,
 
   status            TEXT NOT NULL DEFAULT 'queued'
@@ -441,7 +441,7 @@ export const REJECT_REASON_SEED = [
   ['amount_error', '金额有误', 10],
   ['duplicate', '重复票据', 20],
   ['missing_attachment', '缺附件', 30],
-  ['wrong_type', '费用类型错误', 40],
+  ['wrong_type', '消费类型错误', 40],
   ['rate_abnormal', '汇率异常', 50],
   ['other', '其他', 90],
 ]
