@@ -98,7 +98,6 @@ const REVIEW_BAR = {
 const reviewBar = computed(() => REVIEW_BAR[reviewStatus.value] || null)
 
 const warnings = computed(() => (Array.isArray(ocr.value.warnings) ? ocr.value.warnings : []))
-const countryEvidence = computed(() => (Array.isArray(ocr.value.countryEvidence) ? ocr.value.countryEvidence : []))
 const handwrittenNotes = computed(() => (Array.isArray(ocr.value.handwrittenNotes) ? ocr.value.handwrittenNotes : []))
 
 // 字段级证据：fields[field].confidence（后端按确定性校验推导，比整体自评可信）
@@ -429,9 +428,6 @@ async function confirmReceipt() {
             :value="countryLabel"
             @click="showCountryPicker = true"
           >
-          <div v-if="countryEvidence.length" class="evidence">
-            判定依据：{{ countryEvidence.join('；') }}
-          </div>
         </div>
         <div class="form-group">
           <label class="form-label">币种（以票面为准，不可编辑）</label>
