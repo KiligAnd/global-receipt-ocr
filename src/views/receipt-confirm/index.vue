@@ -251,12 +251,6 @@ const grossDiff = computed(() => {
 })
 const grossDiffVisible = computed(() => grossDiff.value != null && Math.abs(grossDiff.value) > 0.01)
 
-// 票级税额差额：正常 0 或 ±0.01，超过 0.01 后端已在 warnings 里提示人工核对
-const taxDiff = computed(() => {
-  const v = ocr.value.taxRoundingDiff
-  return typeof v === 'number' ? round2(v) : null
-})
-
 // null统一显示"—"（规范：null=无法辨认或票面不存在，禁止默认填0或空串）
 const dash = (v) => (v == null || v === '' ? '—' : v)
 const fmtAmt = (n) => (n == null || n === '' ? '—' : Number(n).toLocaleString())
@@ -473,7 +467,6 @@ async function confirmReceipt() {
           <div v-if="!form.date" style="font-size:11px;color:var(--warning);margin-top:4px">
             未识别到票面日期，请手动选择
           </div>
-          <div v-else-if="ocr.dateRaw" class="evidence">票面原文：{{ ocr.dateRaw }}</div>
         </div>
 
         <div class="form-group">
@@ -506,15 +499,6 @@ async function confirmReceipt() {
             <label class="form-label">票级税额</label>
             <input v-model="form.taxAmount" type="number" inputmode="decimal" class="form-input tnum" placeholder="—">
           </div>
-        </div>
-
-        <div v-if="taxDiff !== null" class="evidence">
-          <template v-if="Math.abs(taxDiff) <= 0.01">
-            逐行税额与票级税额相差 {{ taxDiff }}（印刷分位舍入，属正常）
-          </template>
-          <template v-else>
-            <span style="color:var(--danger)">逐行税额与票级税额相差 {{ taxDiff }}，请人工核对</span>
-          </template>
         </div>
 
         <div class="srow">
