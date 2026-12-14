@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { showToast } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import CountryPicker from '@/components/common/CountryPicker.vue'
+import DateField from '@/components/common/DateField.vue'
 import { fmtForeign, fmtRmb, fmtMoney, currencyOf } from '@/utils/format'
 import { useReceiptStore } from '@/stores/receipt'
 import { useExpenseListStore } from '@/stores/expenseList'
@@ -293,11 +294,11 @@ function goBack() {
           <div class="form-row">
             <div class="form-group">
               <label class="form-label">开始日期</label>
-              <input v-model="filters.from" type="date" class="form-input">
+              <DateField v-model="filters.from" title="选择开始日期" placeholder="开始日期" />
             </div>
             <div class="form-group">
               <label class="form-label">结束日期</label>
-              <input v-model="filters.to" type="date" class="form-input">
+              <DateField v-model="filters.to" title="选择结束日期" placeholder="结束日期" />
             </div>
           </div>
           <div class="form-group" style="margin-bottom:0">

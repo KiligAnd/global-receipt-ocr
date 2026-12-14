@@ -141,7 +141,27 @@ export const api = {
     const d = await request(`/api/receipts/${id}/retry`, { method: 'POST', body: {} })
     return ERP_MODE ? receiptToView(d, await ensureCurrencyDigits()) : d
   },
-  confirmReceipt: (id, data) => request(`/api/receipts/${id}/confirm`, { method: 'PUT', body: data }),
+  confirmReceipt: async (id, data = {}) => {
+    if (!ERP_MODE) return request(`/api/receipts/${id}/confirm`, { method: 'PUT', body: data })
+    const digits = await ensureCurrencyDigits()
+    const currency = data.currency || 'CNY'
+    const body = {}
+    if (data.date != null) body.billDate = data.date
+    if (data.desc != null) body.description = data.desc
+    if (data.merchantName != null) body.merchant = data.merchantName
+    if (data.currency != null) body.currency = data.currency
+    if (data.total != null) body.totalAmount = toMinor(data.total, currency, digits[currency])
+    if (data.expenseType) body.expenseType = toErpExpenseType(data.expenseType)
+    if (data.bizType != null) body.bizType = data.bizType
+    if (data.participants != null) body.participants = data.participants
+    if (data.projectNo != null) body.projectNo = data.projectNo
+    if (Object.keys(body).length) {
+      await request(`/api/receipts/${id}`, { method: 'PUT', body })
+    }
+    const requestId = encodeURIComponent(newRequestId())
+    const d = await request(`/api/receipts/${id}/confirm?requestId=${requestId}`, { method: 'POST', body: {} })
+    return receiptToView(d?.receipt, digits)
+  },
   receiptDuplicates: (id) => request(`/api/receipts/${id}/duplicates`),
   batchConfirmReceipts: (ids, payload = {}) =>
     request('/api/receipts/batch-confirm', { method: 'POST', body: { ids, ...payload } }),
@@ -178,6 +198,8 @@ export const api = {
     // 页面按明细传 items，ERP 契约只收票据 ID；网关同路径判重，新建走 /create
     const payload = {
       title: data.title,
+      bizType: data.bizType,
+      projectNo: data.projectNo || null,
       tripId: data.tripId || (Array.isArray(data.tripIds) && data.tripIds.length ? data.tripIds[0] : null),
       receiptIds: data.receiptIds || (data.items || []).map((it) => it.receiptId).filter(Boolean),
     }
@@ -188,6 +210,8 @@ export const api = {
     if (!ERP_MODE) return request(`/api/lists/${id}`, { method: 'PUT', body: data, ifMatch })
     const payload = {
       title: data.title,
+      bizType: data.bizType,
+      projectNo: data.projectNo || null,
       receiptIds: data.receiptIds || (data.items || []).map((it) => it.receiptId).filter(Boolean),
     }
     const qs = ifMatch != null ? `?ifMatch=${ifMatch}` : ''

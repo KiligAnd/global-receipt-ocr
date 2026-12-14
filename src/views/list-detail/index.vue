@@ -5,8 +5,6 @@ import { showToast, showConfirmDialog } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import { fmtForeign, fmtRmb, fmtMoney, fmtTs } from '@/utils/format'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
-import { api } from '@/services/api'
-import { fmtForeign, fmtRmb, fmtTs } from '@/utils/format'
 import { api, ERP_MODE } from '@/services/api'
 import { REIMBURSE_TYPES } from '@/services/contract'
 import StatusBadge from '@/components/common/StatusBadge.vue'
@@ -136,6 +134,13 @@ async function pushToBip() {
 // 差旅费清单固定是多币种：清单本身没有汇率，汇率跟着每张票走
 const isMulti = computed(() => list.value?.currency === 'MULTI')
 const bizLabel = computed(() => typeStore.bizLabelOf(list.value?.bizType))
+
+// 报账辅助信息：材料费显示项目或课题号，差旅费显示主要人员
+function assistText(item) {
+  const biz = item.bizType || list.value?.bizType || 'TRAVEL'
+  if (biz === 'PRIVATE') return item.projectNo || list.value?.projectNo || ''
+  return item.participants || ''
+}
 // 推送提示里的单据名跟报销类型走：差旅费用报销单 / 报账单-对私
 const bipName = computed(() => {
   const biz = list.value?.bizType || 'TRAVEL'
@@ -197,11 +202,13 @@ async function recallReview() {
 // 打印：只记录打印时间，不再锁票
 async function confirmPrint() {
   try {
-    list.value = await api.printList(list.value.id)
-    window.print()
-  } catch (e) {
-    showToast(e.message || '打印失败')
+    // 接口存在时记录打印时间，缺失或失败都不影响打印
+    const updated = await api.printList?.(list.value.id)
+    if (updated) list.value = updated
+  } catch {
+    // 忽略记录失败
   }
+  window.print()
 }
 
 // 导出：服务端生成 Excel 文件并记录版本，浏览器直接下载
@@ -321,7 +328,7 @@ async function removeList() {
       <div class="biz-table-wrap">
         <table class="biz-table">
           <thead>
-            <tr><th>#</th><th>日期</th><th>消费明细</th><th>总价</th><th>票据编号</th><th>汇率</th><th>人民币</th><th>备注</th></tr>
+            <tr><th>#</th><th>日期</th><th>消费明细</th><th>总价</th><th>票据编号</th><th>汇率</th><th>人民币</th><th>报账辅助信息</th><th>备注</th></tr>
           </thead>
           <tbody>
             <tr v-for="(it, i) in list.items" :key="it.receiptId">
@@ -332,6 +339,7 @@ async function removeList() {
               <td class="tnum" style="font-size:10px">{{ it.receiptNum || it.invoiceNo || it.num }}</td>
               <td class="tnum">{{ it.rate }}</td>
               <td class="tnum">{{ fmtRmb(it.rmb) }}</td>
+              <td style="font-size:10px;color:var(--text-secondary)">{{ assistText(it) }}</td>
               <td style="font-size:10px;color:var(--text-secondary)">{{ it.remark }}</td>
             </tr>
             <tr class="total-row">
@@ -339,6 +347,7 @@ async function removeList() {
               <td class="tnum">{{ fmtForeign(foreignTotal, list.country) }}</td>
               <td></td><td></td>
               <td class="tnum">{{ fmtRmb(rmbTotal) }}</td>
+              <td></td>
               <td></td>
             </tr>
           </tbody>

@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { showToast } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import CountryPicker from '@/components/common/CountryPicker.vue'
+import DateField from '@/components/common/DateField.vue'
 import { useTripStore } from '@/stores/trip'
 import { useReceiptStore } from '@/stores/receipt'
 import { api } from '@/services/api'
@@ -25,6 +26,9 @@ const cur = computed(() => COUNTRIES[country.value])
 // 提交创建（从票据详情「新建行程」进入时带receiptId，创建后自动归集该票据）
 async function submit() {
   if (!title.value.trim()) return showToast('请填写行程标题')
+  // 后端按起止日期入库，缺日期会抛空指针，这里先拦住并给明确提示
+  if (!dateFrom.value || !dateTo.value) return showToast('请选择行程起止日期')
+  if (dateFrom.value > dateTo.value) return showToast('开始日期不能晚于结束日期')
   if (submitting.value) return
   submitting.value = true
   try {
@@ -80,11 +84,11 @@ async function submit() {
         <div class="form-row">
           <div class="form-group">
             <label class="form-label">开始日期</label>
-            <input v-model="dateFrom" type="date" class="form-input">
+            <DateField v-model="dateFrom" title="选择开始日期" placeholder="开始日期" />
           </div>
           <div class="form-group">
             <label class="form-label">结束日期</label>
-            <input v-model="dateTo" type="date" class="form-input">
+            <DateField v-model="dateTo" title="选择结束日期" placeholder="结束日期" />
           </div>
         </div>
       </div>
