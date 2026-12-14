@@ -591,6 +591,22 @@ async function retryOne(r) {
       @select="(a) => batchAssign(a.tripId)"
     />
 
+    <!-- 批量改消费类型 -->
+    <van-action-sheet
+      v-model:show="showTypePicker"
+      :actions="typeActions"
+      cancel-text="取消"
+      description="调整选中票据的消费类型"
+      @select="(a) => batchChangeType(a.key)"
+    />
+
+    <!-- 单张归入行程 -->
+    <van-action-sheet
+      v-model:show="tripSheetShow"
+      :actions="tripActions"
+      cancel-text="取消"
+      @select="onTripSelect"
+    />
   </div>
 </template>
 

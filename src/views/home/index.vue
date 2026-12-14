@@ -1,12 +1,14 @@
 <script setup>
 import { computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
+import { showToast } from 'vant'
 import { useReceiptStore } from '@/stores/receipt'
 import { useExpenseListStore } from '@/stores/expenseList'
 import { useAuthStore } from '@/stores/auth'
 import { COUNTRIES } from '@/config/countries'
 import { fmtForeign } from '@/utils/format'
 import StatusBadge from '@/components/common/StatusBadge.vue'
+import { ERP_MODE } from '@/services/api'
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -24,6 +26,19 @@ const stats = computed(() => ({
   pending: receiptStore.pendingCount,
   lists: listStore.lists.length,
 }))
+
+function goto(path) {
+  // 批量上传仍是本地演示实现，ERP 模式先挡掉
+  if (ERP_MODE && path === '/receipt/batch') {
+    return showToast('该功能接口未上线')
+  }
+  router.push(path)
+}
+
+const countryMeta = (country, currency) => ({
+  ...(COUNTRIES[country] || { flag: '🌐' }),
+  currency: currency || COUNTRIES[country]?.currency || '',
+})
 </script>
 
 <template>
@@ -40,15 +55,15 @@ const stats = computed(() => ({
         <div class="q-ico" style="background:var(--primary-light)">📷</div>
         <div class="q-lbl">拍照录入票据</div>
       </div>
-      <div class="quick-btn" @click="router.push('/receipt/batch')">
+      <div class="quick-btn" @click="goto('/receipt/batch')">
         <div class="q-ico" style="background:var(--primary-light)">🗂️</div>
         <div class="q-lbl">批量录入票据</div>
       </div>
-      <div class="quick-btn" @click="router.push('/list/new')">
+      <div class="quick-btn" @click="goto('/list/new')">
         <div class="q-ico" style="background:var(--success-light)">📋</div>
         <div class="q-lbl">创建费用清单</div>
       </div>
-      <div class="quick-btn" @click="router.push('/trips')">
+      <div class="quick-btn" @click="goto('/trips')">
         <div class="q-ico" style="background:var(--warning-light)">🧳</div>
         <div class="q-lbl">我的行程</div>
       </div>
@@ -67,10 +82,10 @@ const stats = computed(() => ({
           <img v-if="r.imageUrl" :src="r.imageUrl" alt="">
           <span v-else>🧾</span>
         </div>
-        <div class="desc">{{ r.desc }}</div>
+        <div class="desc">{{ r.desc || r.num }}</div>
         <div class="amt tnum">
-          {{ fmtForeign(r.total, r.country) }}
-          <span style="font-size:11px;color:var(--text-secondary)">{{ COUNTRIES[r.country].currency }}</span>
+          {{ r.total == null ? '—' : fmtForeign(r.total, r.country) }}
+          <span style="font-size:11px;color:var(--text-secondary)">{{ countryMeta(r.country, r.currency).currency }}</span>
         </div>
         <div style="margin-top:4px"><StatusBadge :status="r.status" /></div>
       </div>

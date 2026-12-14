@@ -16,6 +16,7 @@ import ratesRouter from './routes/rates.js'
 import ocrRouter from './routes/ocr.js'
 import metaRouter from './routes/meta.js'
 import { refreshConsumptionTypes } from './consumption-types.js'
+import erpGateway from './erp-gateway.js'
 
 loadEnv()
 const boot = initDb()
@@ -28,6 +29,12 @@ const app = express()
 // 批量上传 50 张压缩后的 base64，体积会到 20MB 以上，这里放宽上限
 app.use(express.json({ limit: '40mb' }))
 app.use('/uploads', express.static(resolve(process.cwd(), 'uploads')))
+
+// ERP 模式：票据相关接口直连 BIP 网关，其余路径继续走本地演示接口
+if (process.env.ERP_MODE === '1') {
+  app.use('/api', erpGateway)
+  console.log('[erp] 票据接口走 BIP 网关')
+}
 
 app.get('/api/health', (req, res) => {
   res.json({

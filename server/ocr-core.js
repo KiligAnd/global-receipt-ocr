@@ -27,7 +27,7 @@ export const LEVEL_STATUS = { high: 'PASS', medium: 'WARNING', low: 'MANUAL_REVI
 
 // 分段上限（同一张票据的分段拼接）；批量每张一票上限
 export const SEGMENT_LIMIT = 5
-export const BATCH_LIMIT = 9
+export const BATCH_LIMIT = 50
 
 // ===== 图片/PDF 处理：dataURL解析 / 落盘 / 读盘 =====
 // PDF 也走 dataURL 上传（新接口支持 pdf），所以这里一并放行

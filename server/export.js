@@ -136,167 +136,60 @@ export function buildTravelXml(list) {
   }
 
   const rows = []
-  rows.push(row([mergedCell('差旅费报销费用明细清单', 12)]))
+
+  rows.push(row([cell('清单编号'), cell(list.num), cell('清单标题'), cell(list.title)]))
   rows.push(row([
-    cell('发票号码/收据号码', 'String', 'hdr'),
-    cell('发票编号', 'String', 'hdr'),
+    cell('币种'), cell(list.currency),
+    cell('汇率'), cell(Number(list.rate || 0).toFixed(6), 'Number'),
+    cell('票据张数'), cell(list.items.length, 'Number'),
+  ]))
+  rows.push(row([
+    cell('外币合计'), cell(list.totalForeign || 0, 'Number'),
+    cell('人民币合计'), cell(list.totalRmb || 0, 'Number'),
+    cell('导出版本'), cell(options.version || 1, 'Number'),
+  ]))
+  rows.push(row([]))
+  rows.push(row([
+    cell('序号', 'String', 'hdr'),
     cell('日期', 'String', 'hdr'),
-    cell('名称', 'String', 'hdr'),
-    cell('消费类型', 'String', 'hdr'),
-    cell('金额', 'String', 'hdr'),
+    cell('商户', 'String', 'hdr'),
+    cell('消费明细', 'String', 'hdr'),
+    cell('总价', 'String', 'hdr'),
     cell('币种', 'String', 'hdr'),
-    cell('人民币（元）', 'String', 'hdr'),
-    cell('主要人员', 'String', 'hdr'),
-    cell('人均（人民币）', 'String', 'hdr'),
     cell('汇率', 'String', 'hdr'),
+    cell('人民币金额', 'String', 'hdr'),
+    cell('票据编号', 'String', 'hdr'),
     cell('备注', 'String', 'hdr'),
   ]))
 
-  for (const it of items) {
-    const perCapita = it.participantCount ? Math.round((it.rmb / it.participantCount) * 100) / 100 : ''
+  list.items.forEach((it, i) => {
     rows.push(row([
-      cell(it.invoiceNo || ''),
-      cell(it.code),
+      cell(i + 1, 'Number'),
       cell(it.date || ''),
-      cell(it.merchant || it.desc || ''),
-      cell(it.group),
+      cell(it.merchant || ''),
+      cell(it.desc || ''),
       cell(it.totalPrice, 'Number'),
-      cell(it.currency || ''),
+      cell(it.currency || list.currency),
+      cell(it.rate, 'Number'),
       cell(it.rmb, 'Number'),
-      cell(it.participants || ''),
-      numCell(perCapita),
-      cell(it.rate == null ? '' : it.rate),
+      cell(it.num),
       cell(it.remark || ''),
     ]))
-  }
-
-  rows.push(row([]))
-
-  // 按币种小计
-  const totalsByCurrency = new Map()
-  for (const it of items) {
-    const acc = totalsByCurrency.get(it.currency) || { foreign: 0, rmb: 0 }
-    acc.foreign += Number(it.totalPrice) || 0
-    acc.rmb += Number(it.rmb) || 0
-    totalsByCurrency.set(it.currency, acc)
-  }
-  for (const [currency, acc] of totalsByCurrency) {
-    rows.push(row([
-      cell('合计', 'String', 'total'),
-      cell('', 'String', 'total'),
-      cell('', 'String', 'total'),
-      cell('', 'String', 'total'),
-      cell('', 'String', 'total'),
-      cell(Math.round(acc.foreign * 100) / 100, 'Number', 'total'),
-      cell(currency, 'String', 'total'),
-      cell(Math.round(acc.rmb * 100) / 100, 'Number', 'total'),
-      cell('', 'String', 'total'),
-      cell('', 'String', 'total'),
-      cell('', 'String', 'total'),
-      cell('', 'String', 'total'),
-    ]))
-  }
-
-  // 人民币按大类汇总
-  const groupTotals = new Map(TRAVEL_GROUPS.map((g) => [g, 0]))
-  for (const it of items) {
-    groupTotals.set(it.group, (groupTotals.get(it.group) || 0) + (Number(it.rmb) || 0))
-  }
-  rows.push(row([]))
-  rows.push(row([
-    cell('汇总（人民币）', 'String', 'hdr'),
-    ...TRAVEL_GROUPS.map((g) => cell(g, 'String', 'hdr')),
-    cell('合计', 'String', 'hdr'),
-  ]))
-  rows.push(row([
-    cell(''),
-    ...TRAVEL_GROUPS.map((g) => cell(Math.round(groupTotals.get(g) * 100) / 100, 'Number', 'total')),
-    cell(Math.round(list.totalRmb * 100) / 100, 'Number', 'total'),
-  ]))
-
-  rows.push(row([]))
-  rows.push(row([cell('财务一支笔：'), cell(''), cell(''), cell(''), cell('归口领导：'), cell(''), cell(''), cell(''), cell('报账人：')]))
-
-  return wrapWorkbook('差旅费', [
-    130, 70, 90, 200, 70, 90, 50, 100, 180, 100, 80, 200,
-  ], rows)
-}
-
-// ===== 材料费：按票内明细逐行 =====
-// 核算单位显示国家中文名，导出给人看，不显示国家代码
-export function buildMaterialXml(list, details = []) {
-  const rows = []
-  const countryName = COUNTRIES[list.country]?.name || list.country || ''
-  rows.push(row([mergedCell(`材料（物品）领用、验收单　清单编号：${list.num}`, 12)]))
-  rows.push(row([cell(`核算单位：${countryName}　项目或课题号：${list.projectNo || ''}`)]))
-  rows.push(row([
-    cell('发票号码/收据号码', 'String', 'hdr'),
-    cell('发票号', 'String', 'hdr'),
-    cell('项目或课题号', 'String', 'hdr'),
-    cell('日期', 'String', 'hdr'),
-    cell('材料（物品）名称', 'String', 'hdr'),
-    cell('单位', 'String', 'hdr'),
-    cell('数量', 'String', 'hdr'),
-    cell('单价', 'String', 'hdr'),
-    cell('消费类型', 'String', 'hdr'),
-    cell('总价', 'String', 'hdr'),
-    cell('人民币（元）', 'String', 'hdr'),
-    cell('备注', 'String', 'hdr'),
-  ]))
-
-  // 明细金额存的是票据币种最小单位，人民币按该票据汇率折算
-  let seq = 0
-  for (const d of details) {
-    seq++
-    const unitPrice = fromMinor(d.unit_price_minor, d.currency)
-    const amount = fromMinor(d.amount_minor, d.currency)
-    const rmb = fromMinor(toRmbMinor(d.amount_minor, d.rate_int, d.currency), 'CNY')
-    rows.push(row([
-      cell(d.invoice_no || ''),
-      cell(`${list.bizType === 'PRIVATE' ? '4' : '1'}.${seq}`),
-      cell(d.project_no || list.projectNo || ''),
-      cell(d.bill_date || ''),
-      cell(d.name || ''),
-      cell(d.unit || ''),
-      numCell(d.quantity),
-      numCell(unitPrice),
-      cell('材料费'),
-      numCell(amount),
-      numCell(rmb),
-      // 备注列留空给手工填写；明细汇率在人民币金额里已体现，不再单独占列
-      cell(''),
-    ]))
-  }
+  })
 
   rows.push(row([
-    cell('小计', 'String', 'total'),
+    cell('合计', 'String', 'total'),
     cell('', 'String', 'total'),
     cell('', 'String', 'total'),
     cell('', 'String', 'total'),
+    cell(list.totalForeign || 0, 'Number', 'total'),
+    cell(list.currency, 'String', 'total'),
     cell('', 'String', 'total'),
+    cell(list.totalRmb || 0, 'Number', 'total'),
     cell('', 'String', 'total'),
-    cell('', 'String', 'total'),
-    cell('', 'String', 'total'),
-    cell('', 'String', 'total'),
-    cell('', 'String', 'total'),
-    cell(Math.round(list.totalRmb * 100) / 100, 'Number', 'total'),
     cell('', 'String', 'total'),
   ]))
-  rows.push(row([
-    cell('金额合计（大写）', 'String', 'total'),
-    cell(rmbUpper(list.totalRmb)),
-  ]))
-  rows.push(row([]))
-  rows.push(row([cell('负责人：'), cell(''), cell(''), cell('会计：'), cell(''), cell(''), cell('领用：'), cell(''), cell(''), cell('经办人：')]))
 
-  return wrapWorkbook('材料费', [
-    130, 70, 130, 90, 200, 50, 60, 80, 70, 90, 100, 160,
-  ], rows)
-}
-
-// 统一套一层 SpreadsheetML 外壳，列宽按模板顺序给
-function wrapWorkbook(sheetName, widths, rows) {
-  const columns = widths.map((w) => `<Column ss:Width="${w}"/>`).join('\n   ')
   return `<?xml version="1.0"?>
 <?mso-application progid="Excel.Sheet"?>
 <Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
@@ -304,10 +197,6 @@ function wrapWorkbook(sheetName, widths, rows) {
  xmlns:x="urn:schemas-microsoft-com:office:excel"
  xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
  <Styles>
-  <Style ss:ID="title">
-   <Font ss:Bold="1" ss:Size="14"/>
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
-  </Style>
   <Style ss:ID="hdr">
    <Font ss:Bold="1"/>
    <Interior ss:Color="#EEF2F7" ss:Pattern="Solid"/>
@@ -316,23 +205,27 @@ function wrapWorkbook(sheetName, widths, rows) {
    <Font ss:Bold="1"/>
   </Style>
  </Styles>
- <Worksheet ss:Name="${sheetName}">
+ <Worksheet ss:Name="费用清单">
   <Table>
-   ${columns}
+   <Column ss:Width="60"/>
+   <Column ss:Width="90"/>
+   <Column ss:Width="140"/>
+   <Column ss:Width="200"/>
+   <Column ss:Width="90"/>
+   <Column ss:Width="60"/>
+   <Column ss:Width="80"/>
+   <Column ss:Width="100"/>
+   <Column ss:Width="130"/>
+   <Column ss:Width="120"/>
    ${rows.join('\n   ')}
   </Table>
  </Worksheet>
 </Workbook>`
 }
 
-// 固定文件名：重复导出直接覆盖同一个文件，不再生成 v1/v2 版本
-// 差旅费按票级导出，材料费需要传入票内明细（details）
-export function writeExportFile(list, options = {}) {
-  const xml = list.bizType === 'PRIVATE'
-    ? buildMaterialXml(list, options.details || [])
-    : buildTravelXml(list)
-  const fileName = `${list.num}.xls`
+export function writeExportFile(list, version) {
+  const fileName = `${list.num}_v${version}.xls`
   const fullPath = resolve(EXPORT_DIR, fileName)
-  writeFileSync(fullPath, xml, 'utf8')
+  writeFileSync(fullPath, buildExportXml(list, { version }), 'utf8')
   return { fileName, fullPath }
 }

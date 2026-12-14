@@ -9,7 +9,14 @@ import { useTripStore } from '@/stores/trip'
 const router = useRouter()
 const tripStore = useTripStore()
 
-onMounted(() => tripStore.fetchTrips(true))
+onMounted(() => {
+  tripStore.fetchTrips(true)
+})
+
+const countryMeta = (country, currency) => ({
+  ...(COUNTRIES[country] || { name: country || '未设定', flag: '🌐' }),
+  currency: currency || COUNTRIES[country]?.currency || '',
+})
 
 // 顶部筛选：进行中(active) / 已推送(pushed) / 全部
 const STATUS_TABS = [
@@ -80,11 +87,11 @@ function removeTrip(t) {
           </div>
         </div>
         <div style="display:flex;gap:16px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border-light);font-size:12px;align-items:center">
-          <span>🌍 {{ t.country ? COUNTRIES[t.country].name : '未设定' }}</span>
+          <span>🌍 {{ countryMeta(t.country).name }}</span>
           <span v-if="t.usedCount" style="color:var(--warning)">已报销 {{ t.usedCount }}张</span>
           <span class="badge" :class="t.status === 'pushed' ? 'badge-gray' : 'badge-success'">{{ t.status === 'pushed' ? '已推送' : '进行中' }}</span>
           <span v-if="t.country && t.total" class="tnum" style="margin-left:auto;color:var(--primary);font-weight:600">
-            {{ fmtForeign(t.total, t.country) }} {{ COUNTRIES[t.country].currency }}
+            {{ fmtForeign(t.total, t.country) }} {{ countryMeta(t.country).currency }}
           </span>
         </div>
       </div>
