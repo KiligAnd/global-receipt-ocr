@@ -10,6 +10,7 @@ import { mapReceipt, mapBatch } from '../mapper.js'
 import { enqueueMany } from '../queue.js'
 import { resolveActor } from '../audit.js'
 import { currencyOfCountry } from '../migrate.js'
+import { isConsumptionType, toTypeName } from '../consumption-types.js'
 
 const router = express.Router()
 
@@ -33,9 +34,9 @@ router.post('/', (req, res) => {
 
   const actor = resolveActor(db, req)
   const currency = currencyOfCountry(country)
-  // 消费类型允许不选：先落占位值 other，识别后由票面覆盖；'' 记录“业务员没选”
-  const selectedType = ['lodging', 'meal', 'transport', 'material', 'communication', 'living', 'other'].includes(type) ? type : ''
-  const expenseType = selectedType || 'other'
+  // 消费类型允许不选：先落“其他”占位，识别后由票面覆盖；'' 记录“业务员没选”
+  const selectedType = isConsumptionType(type) ? toTypeName(type) : ''
+  const expenseType = selectedType || toTypeName('other') || '其他'
   const insImage = db.prepare(`
     INSERT INTO receipt_images (id, receipt_id, seq, file_name, mime, size_bytes, width, height, sha256, phash, created_at)
     VALUES (?, ?, 0, ?, ?, ?, NULL, NULL, ?, ?, ?)

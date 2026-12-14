@@ -27,6 +27,14 @@ export function mapReceipt(row, options = {}) {
     country: row.country,
     currency: row.currency,
     expenseType: row.expense_type,
+    // 票据级报销类型：TRAVEL=差旅费，PRIVATE=材料费；老数据为空时前端按消费类型兜底
+    bizType: row.biz_type || null,
+    // 确认时服务端取下的汇率快照：业务员只读，汇率日期可能早于票据日期
+    rate: fromRateInt(row.rate_int),
+    rateDate: row.rate_date || null,
+    rateSource: row.rate_source || null,
+    // 人民币总价：确认时按汇率换算后的快照
+    totalRmb: rmbFromMinor(row.rmb_amount),
     date: row.bill_date,
     desc: row.description,
     unitPrice: fromMinor(row.unit_price, row.currency),
@@ -67,6 +75,10 @@ export function mapReceipt(row, options = {}) {
     expenseTypeOcr: row.expense_type_ocr || null,
     expenseTypeSelected: row.expense_type_selected || null,
     expenseTypeConfidence: row.expense_type_confidence || null,
+    // 报销辅助信息：主要人员与项目号由业务员手工填写
+    participants: row.participants || '',
+    participantCount: row.participant_count ?? null,
+    projectNo: row.project_no || '',
     details: parseJson(row.details),
     confidenceLevel: row.confidence_doc,
     confidenceSource: row.confidence_source,
@@ -130,7 +142,7 @@ export function mapList(row, options = {}) {
   const stats = options.stats || {}
 
   const items = summary ? [] : db.prepare(`
-    SELECT i.*, r.merchant, r.invoice_no, r.description AS receipt_desc
+    SELECT i.*, r.merchant, r.invoice_no, r.description AS receipt_desc, r.expense_type
     FROM expense_items i
     JOIN receipts r ON r.id = i.receipt_id
     WHERE i.list_id = ? ORDER BY i.seq
@@ -142,10 +154,23 @@ export function mapList(row, options = {}) {
     WHERE lt.list_id = ? ORDER BY t.created_at
   `).all(row.id)
 
+  // 多币种清单：按币种分组小计（外币合计字段对多币种没有意义，改由这里给）
+  const totalsByCurrency = new Map()
+  for (const i of items) {
+    totalsByCurrency.set(i.currency, (totalsByCurrency.get(i.currency) || 0) + i.total_amount)
+  }
+  const currencyTotals = [...totalsByCurrency.entries()].map(([code, amount]) => ({
+    currency: code,
+    total: fromMinor(amount, code),
+  }))
+
   return {
     id: row.id,
     num: row.num,
     title: row.title,
+    // 报销类型：TRAVEL=差旅费，PRIVATE=报账单-对私（材料费）
+    bizType: row.biz_type || 'TRAVEL',
+    projectNo: row.project_no || '',
     country: row.country,
     currency: row.currency,
     status: row.status,
@@ -156,14 +181,14 @@ export function mapList(row, options = {}) {
     pushedAt: row.pushed_at || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    printedAt: row.printed_at,
     submittedAt: row.submitted_at,
     reviewedAt: row.reviewed_at,
-    rate: fromRateInt(row.rate_int),
-    rateSource: row.rate_source,
-    rateRef: fromRateInt(row.rate_ref_int),
-    totalForeign: fromMinor(row.total_foreign, row.currency),
+    rate: row.currency === 'MULTI' ? null : fromRateInt(row.rate_int),
+    rateSource: row.currency === 'MULTI' ? null : row.rate_source,
+    rateRef: row.currency === 'MULTI' ? null : fromRateInt(row.rate_ref_int),
+    totalForeign: row.currency === 'MULTI' ? null : fromMinor(row.total_foreign, row.currency),
     totalRmb: rmbFromMinor(row.total_rmb),
+    currencyTotals,
     itemCount,
     // 业务员只需要知道驳回原因，审核意见计数只在财务端展示
     rejectReason: stats.rejectReason || null,
@@ -177,11 +202,16 @@ export function mapList(row, options = {}) {
       desc: i.description,
       merchant: i.merchant || '',
       invoiceNo: i.invoice_no || '',
+      expenseType: i.expense_type || '',
       totalPrice: fromMinor(i.total_amount, i.currency),
       currency: i.currency,
       rate: fromRateInt(i.rate_int),
+      rateDate: i.rate_date || null,
       rmb: rmbFromMinor(i.rmb_amount),
       remark: i.remark || '',
+      participants: i.participants || '',
+      participantCount: i.participant_count ?? null,
+      projectNo: i.project_no || '',
       bipBillId: i.bip_bill_id || null,
       bipBillNo: i.bip_bill_no || null,
       bipInvoiceId: i.bip_invoice_id || null,

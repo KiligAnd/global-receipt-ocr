@@ -1,16 +1,17 @@
 <script setup>
-import { computed, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { showToast } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import CountryPicker from '@/components/common/CountryPicker.vue'
-import { typeInfo, typeActions } from '@/config/expenseTypes'
 import { fileToCompressedWithHash, isAcceptedFile, isPdfDataUrl, MAX_UPLOAD_BYTES } from '@/utils/image'
 import { api } from '@/services/api'
 import { useReceiptStore } from '@/stores/receipt'
+import { useConsumptionTypeStore } from '@/stores/consumptionType'
 
 const router = useRouter()
 const receiptStore = useReceiptStore()
+const typeStore = useConsumptionTypeStore()
 
 const country = ref('PH')
 // 消费类型默认不选：识别后由模型判定，业务员也可手动指定
@@ -29,7 +30,11 @@ const progress = ref({ total: 0, done: 0, failed: 0, finished: false, items: [] 
 let timer = null
 
 const cur = computed(() => COUNTRIES[country.value])
-const typeLabel = computed(() => (type.value ? `${typeInfo(type.value).icon} ${typeInfo(type.value).label}` : '未选择（识别后自动判定）'))
+// 进页面就确保消费类型字典已加载
+onMounted(() => typeStore.fetchTypes())
+const typeLabel = computed(() => (
+  type.value ? `${typeStore.iconOf(type.value)} ${typeStore.labelOf(type.value)}` : '未选择（识别后自动判定）'
+))
 const percent = computed(() =>
   progress.value.total ? Math.round((progress.value.done / progress.value.total) * 100) : 0
 )
@@ -137,7 +142,7 @@ function resetBatch() {
 
 <template>
   <div>
-    <div class="page-header no-print">
+    <div class="page-header">
       <button class="btn btn-sm btn-outline back-btn" type="button" @click="router.back()">← 返回</button>
       <h1>批量录入票据</h1>
     </div>
@@ -250,7 +255,7 @@ function resetBatch() {
     <van-action-sheet
       v-model:show="typePickerShow"
       description="选择消费类型"
-      :actions="typeActions"
+      :actions="typeStore.actions"
       cancel-text="取消"
       @select="(a) => { type = a.key; typePickerShow = false }"
     />

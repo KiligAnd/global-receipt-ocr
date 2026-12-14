@@ -1,8 +1,5 @@
 import { COUNTRIES } from '../config/countries'
 
-// 演示用默认参考汇率（按币种）
-export const DEFAULT_RATES = { EUR: 7.85, USD: 7.25, JPY: 0.048, GBP: 9.1, PHP: 0.125, TRY: 0.19, IDR: 0.00045, CNY: 1 }
-
 export function currencyOf(country) {
   return COUNTRIES[country]?.currency || ''
 }
@@ -14,6 +11,36 @@ export function fmtForeign(n, country) {
     ? Math.round(n).toLocaleString()
     : Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
   return c.symbol + v
+}
+
+// 币种 → 符号与小数位
+// 多币种清单里一张票一个币种，不能再靠「国家」反推币种，这里按币种代码直接格式化
+export const CURRENCY_INFO = {
+  CNY: { symbol: '¥', decimals: 2 },
+  USD: { symbol: '$', decimals: 2 },
+  EUR: { symbol: '€', decimals: 2 },
+  JPY: { symbol: '¥', decimals: 0 },
+  GBP: { symbol: '£', decimals: 2 },
+  PHP: { symbol: '₱', decimals: 2 },
+  TRY: { symbol: '₺', decimals: 2 },
+  IDR: { symbol: 'Rp', decimals: 0 },
+  THB: { symbol: '฿', decimals: 2 },
+  VND: { symbol: '₫', decimals: 0 },
+  KRW: { symbol: '₩', decimals: 0 },
+  SGD: { symbol: 'S$', decimals: 2 },
+  MYR: { symbol: 'RM', decimals: 2 },
+  AED: { symbol: 'د.إ', decimals: 2 },
+}
+
+export function fmtMoney(n, code) {
+  const info = CURRENCY_INFO[code]
+  const value = Number(n || 0)
+  // 未登记的币种只显示数值，避免套用错误符号
+  if (!info) return value.toFixed(2)
+  return info.symbol + value.toLocaleString(undefined, {
+    minimumFractionDigits: info.decimals,
+    maximumFractionDigits: info.decimals,
+  })
 }
 
 export function fmtRmb(n) {

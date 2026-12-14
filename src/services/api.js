@@ -88,6 +88,12 @@ export const api = {
   tenantUsers: () => request('/api/tenant/users'),
   tenantCreateUser: (email) => request('/api/tenant/users', { method: 'POST', body: { email } }),
 
+  // ===== 基础字典 =====
+  // 消费类型来源于产品后端 /voucher/consumption-types，经 BFF 转成 {value,label,category}
+  consumptionTypes: () => request('/api/meta/consumption-types'),
+  // 票据日期汇率：走产品接口 /voucher/exchange-rate，接口不可用时服务端回退本地台账
+  exchangeRate: (currency, date) => request(`/api/meta/exchange-rate?currency=${encodeURIComponent(currency)}&date=${encodeURIComponent(date)}`),
+
   // ===== 本地BFF：票据 =====
   listReceipts: (query = '') => request(`/api/receipts${query}`),
   getReceipt: (id) => request(`/api/receipts/${id}`),
@@ -113,16 +119,14 @@ export const api = {
   listLists: (summary = false) => request(`/api/lists${summary ? '?summary=1' : ''}`),
   getList: (id) => request(`/api/lists/${id}`),
   createList: (data) => request('/api/lists', { method: 'POST', body: data }),
-  printList: (id) => request(`/api/lists/${id}/print`, { method: 'POST', body: {} }),
   submitList: (id) => request(`/api/lists/${id}/submit`, { method: 'POST', body: {} }),
   recallList: (id) => request(`/api/lists/${id}/recall`, { method: 'POST', body: {} }),
   deleteList: (id) => request(`/api/lists/${id}`, { method: 'DELETE' }),
-  listExports: (id) => request(`/api/lists/${id}/exports`),
   // BIP 推送与收回：一次推送 = n 张账单 + 1 张报销单
   pushListBip: (id) => request(`/api/lists/${id}/push-bip`, { method: 'POST', body: {}, timeout: 120000 }),
   withdrawListBip: (id) => request(`/api/lists/${id}/withdraw-bip`, { method: 'POST', body: {}, timeout: 120000 }),
   getListBip: (id) => request(`/api/lists/${id}/bip`),
-  // 导出由浏览器直接下载（服务端生成文件并记版本）
+  // 导出由浏览器直接下载（服务端生成 Excel，文件名固定为清单编号，重复导出覆盖）
   listExportUrl: (id) => `/api/lists/${id}/export`,
 
   // ===== 本地BFF：行程 =====
@@ -140,10 +144,6 @@ export const api = {
   reviewDetail: (listId) => request(`/api/reviews/lists/${listId}`),
   reviewDecision: (listId, data) => request(`/api/reviews/lists/${listId}/decision`, { method: 'POST', body: data }),
   rejectReasons: () => request('/api/reviews/reject-reasons'),
-
-  // ===== 本地BFF：汇率 =====
-  rates: () => request('/api/rates'),
-  rateOf: (currency, date) => request(`/api/rates/${currency}${date ? `?date=${date}` : ''}`),
 
   // OCR识别（服务端落图+带token转发8080；失败降级mock仅在服务端OCR_MOCK=1时）
   recognize: (data) => request('/api/ocr/recognize', { method: 'POST', body: data, timeout: 60000 }),

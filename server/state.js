@@ -8,7 +8,8 @@ const TRANSITIONS = {
     recognizing: ['pending', 'queued', 'failed'],
     failed: ['queued'],
     pending: ['confirmed'],
-    confirmed: ['used'],
+    // confirmed 自环：已确认但未入清单的票据允许再次修改（重新核算）
+    confirmed: ['used', 'confirmed'],
     used: ['confirmed'],
   },
   // 清单：草稿 → 待审核 → 通过/驳回；通过后进入推送（本期不实现）

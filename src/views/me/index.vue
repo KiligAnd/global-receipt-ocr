@@ -61,9 +61,6 @@ function resetData() {
       <div class="menu-row" @click="router.push('/review')">
         <span style="font-size:18px">🧮</span><span style="flex:1">财务审核</span><span class="arrow">›</span>
       </div>
-      <div class="menu-row" @click="router.push('/prompts')">
-        <span style="font-size:18px">🌍</span><span style="flex:1">国家提示词中心</span><span class="arrow">›</span>
-      </div>
       <div class="menu-row" @click="router.push('/approvals?scope=my')">
         <span style="font-size:18px">📝</span><span style="flex:1">我的变更单</span><span class="arrow">›</span>
       </div>

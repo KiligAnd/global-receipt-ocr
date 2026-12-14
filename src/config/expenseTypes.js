@@ -14,9 +14,3 @@ export const EXPENSE_TYPES = [
 ]
 
 export const typeInfo = (key) => EXPENSE_TYPES.find((t) => t.key === key) || EXPENSE_TYPES[3]
-
-// ActionSheet 点选项（与出差国家选择同款交互，类型多时不挤占表单）
-export const typeActions = EXPENSE_TYPES.map((t) => ({
-  key: t.key,
-  name: `${t.icon} ${t.label}`,
-}))

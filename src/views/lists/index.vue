@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { showToast, showConfirmDialog } from 'vant'
 import { useExpenseListStore } from '@/stores/expenseList'
 import { useTripStore } from '@/stores/trip'
+import { useConsumptionTypeStore } from '@/stores/consumptionType'
 import { api } from '@/services/api'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import FloatAddButton from '@/components/common/FloatAddButton.vue'
@@ -11,6 +12,7 @@ import FloatAddButton from '@/components/common/FloatAddButton.vue'
 const router = useRouter()
 const listStore = useExpenseListStore()
 const tripStore = useTripStore()
+const typeStore = useConsumptionTypeStore()
 
 // ===== 查询区 =====
 // 第一行：状态、行程、币种 + 一键清除；第二行：创建日期、模糊查询、查询
@@ -25,6 +27,9 @@ const dateTo = ref('')
 const showStatusFilter = ref(false)
 const showTripFilter = ref(false)
 const showCurrencyFilter = ref(false)
+// 报销类型筛选：差旅费 / 材料费
+const bizFilter = ref('all')
+const showBizFilter = ref(false)
 const showDatePop = ref(false)
 const dateDraft = reactive({ from: '', to: '' })
 
@@ -72,7 +77,19 @@ const currencyOptions = computed(() => {
 
 const statusLabel = computed(() => STATUS_OPTIONS.find((o) => o.value === status.value)?.text || '全部状态')
 const tripLabel = computed(() => tripOptions.value.find((o) => o.value === tripFilter.value)?.text || '不限行程')
-const currencyLabel = computed(() => currency.value || '全部币种')
+// 差旅清单是多币种，统一显示“多币种”
+const currencyText = (code) => (code === 'MULTI' ? '多币种' : code)
+const currencyLabel = computed(() => (currency.value ? currencyText(currency.value) : '全部币种'))
+
+// 报销类型选项与标签：类型字典由接口下发
+const bizOptions = computed(() => [
+  { text: '全部类型', value: 'all' },
+  ...typeStore.bizTypes.map((b) => ({ text: b.name, value: b.code })),
+])
+const bizLabel = computed(() => bizOptions.value.find((o) => o.value === bizFilter.value)?.text || '全部类型')
+const bizActions = computed(() =>
+  bizOptions.value.map((o) => ({ name: o.value === bizFilter.value ? `${o.text} ✓` : o.text, value: o.value }))
+)
 
 const statusActions = computed(() =>
   STATUS_OPTIONS.map((o) => ({ name: o.value === status.value ? `${o.text} ✓` : o.text, value: o.value }))
@@ -83,10 +100,15 @@ const tripFilterActions = computed(() =>
 const currencyActions = computed(() =>
   currencyOptions.value.map((c) => {
     const isCurrent = c === currency.value
-    const base = c === '' ? '全部币种' : c
+    const base = c === '' ? '全部币种' : currencyText(c)
     return { name: isCurrent ? `${base} ✓` : base, value: c }
   })
 )
+
+function pickBiz(action) {
+  bizFilter.value = action.value
+  showBizFilter.value = false
+}
 
 function pickStatus(action) {
   status.value = action.value
@@ -172,6 +194,7 @@ const filtered = computed(() => {
     if (tripFilter.value !== 'all' && tripFilter.value !== 'none' && !tripIds.includes(tripFilter.value)) return false
 
     if (currency.value && l.currency !== currency.value) return false
+    if (bizFilter.value !== 'all' && (l.bizType || 'TRAVEL') !== bizFilter.value) return false
     if (dateFrom.value && localDate(l.createdAt) < dateFrom.value) return false
     if (dateTo.value && localDate(l.createdAt) > dateTo.value) return false
 
@@ -186,6 +209,7 @@ const filtered = computed(() => {
 const hasActiveQuery = computed(() => {
   return status.value !== 'all' ||
     tripFilter.value !== 'all' ||
+    bizFilter.value !== 'all' ||
     !!currency.value ||
     !!dateFrom.value ||
     !!dateTo.value ||
@@ -195,6 +219,7 @@ const hasActiveQuery = computed(() => {
 function clearAllQuery() {
   status.value = 'all'
   tripFilter.value = 'all'
+  bizFilter.value = 'all'
   currency.value = ''
   dateFrom.value = ''
   dateTo.value = ''
@@ -273,6 +298,9 @@ function openDetail(l) {
   <div class="page-body with-tab">
     <!-- 第一行：状态 / 行程 / 币种 + 清除 -->
     <div class="query-row1">
+      <button class="dd-btn" :class="{ active: bizFilter !== 'all' }" type="button" @click="showBizFilter = true">
+        <span class="dd-text">{{ bizLabel }}</span><span class="dd-arrow">▾</span>
+      </button>
       <button class="dd-btn" :class="{ active: status !== 'all' }" type="button" @click="showStatusFilter = true">
         <span class="dd-text">{{ statusLabel }}</span><span class="dd-arrow">▾</span>
       </button>
@@ -320,6 +348,8 @@ function openDetail(l) {
             <div class="lc-title">{{ l.title }}</div>
 
             <div class="lc-meta">
+              <span class="lc-biz">{{ typeStore.bizLabelOf(l.bizType) }}</span>
+              <span class="dot">·</span>
               <template v-if="tripNames(l)">
                 <span class="lc-trip">{{ tripNames(l) }}</span>
                 <span class="dot">·</span>
@@ -383,6 +413,13 @@ function openDetail(l) {
       cancel-text="取消"
       description="按清单币种筛选"
       @select="pickCurrency"
+    />
+    <van-action-sheet
+      v-model:show="showBizFilter"
+      :actions="bizActions"
+      cancel-text="取消"
+      description="按报销类型筛选"
+      @select="pickBiz"
     />
 
     <!-- 日期弹层（按创建时间） -->
@@ -590,6 +627,16 @@ function openDetail(l) {
 }
 .lc-meta .dot { color: var(--text-tertiary); }
 .lc-trip { overflow: hidden; text-overflow: ellipsis; }
+
+/* 报销类型徽章：差旅费/材料费，区分清单所属单据模板 */
+.lc-biz {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-subtle, #f2f3f5);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
 
 .lc-reject {
   margin-top: 6px;

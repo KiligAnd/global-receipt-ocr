@@ -1,7 +1,7 @@
 <template>
   <button
     v-if="ready"
-    class="btn-float no-print"
+    class="btn-float"
     :class="{ dragging }"
     type="button"
     :style="{ left: pos.x + 'px', top: pos.y + 'px' }"

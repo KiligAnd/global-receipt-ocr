@@ -23,7 +23,7 @@ onMounted(async () => {
 
 <template>
   <div>
-    <div class="page-header no-print">
+    <div class="page-header">
       <button class="btn btn-sm btn-outline back-btn" type="button" @click="router.back()">← 返回</button>
       <h1>财务审核</h1>
     </div>

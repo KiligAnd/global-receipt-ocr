@@ -1,11 +1,11 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { showToast, showConfirmDialog, showImagePreview } from 'vant'
+import { showToast, showConfirmDialog } from 'vant'
 import { COUNTRIES } from '@/config/countries'
-import { typeInfo, typeActions } from '@/config/expenseTypes'
 import { useReceiptStore } from '@/stores/receipt'
 import { useTripStore } from '@/stores/trip'
+import { useConsumptionTypeStore } from '@/stores/consumptionType'
 import { api } from '@/services/api'
 import MultiSelectPicker from '@/components/common/MultiSelectPicker.vue'
 import ExpenseTypePicker from '@/components/common/ExpenseTypePicker.vue'
@@ -15,6 +15,7 @@ import FloatAddButton from '@/components/common/FloatAddButton.vue'
 const router = useRouter()
 const receiptStore = useReceiptStore()
 const tripStore = useTripStore()
+const typeStore = useConsumptionTypeStore()
 
 // ===== 顶部查询区 =====
 // 第一行：状态、行程、国家、一键清除；第二行：日期、消费类型、模糊查询、查询按钮
@@ -75,20 +76,10 @@ function clearAllQuery() {
   appliedKeyword.value = ''
 }
 
-// 汇率台账：用于未入清单票据的人民币参考金额
-const rateMap = ref({})
-
+// 本地汇率台账已下线：卡片只展示票据确认时存下的人民币总价
 onMounted(async () => {
   receiptStore.fetchReceipts(true)
   tripStore.fetchTrips()
-  try {
-    const list = await api.rates()
-    const map = {}
-    for (const item of list) map[item.currency] = item.rate
-    rateMap.value = map
-  } catch {
-    // 汇率取不到不影响列表，只是不显示参考人民币
-  }
 })
 
 // ===== 下拉选项（统一多选）=====
@@ -147,7 +138,14 @@ const filtered = computed(() => {
     if (countriesFilter.value.length && !countriesFilter.value.includes(r.country)) return false
     if (dateFrom.value && (!r.date || r.date < dateFrom.value)) return false
     if (dateTo.value && (!r.date || r.date > dateTo.value)) return false
-    if (types.value.length && !types.value.includes(r.expenseType)) return false
+    // 消费类型：新数据按中文名精确匹配；老数据存的是类别，按类别归属兜底
+    if (types.value.length) {
+      const selectedCategories = types.value.map((t) => typeStore.categoryOf(t))
+      const hitName = types.value.includes(r.expenseType)
+      const hitLegacy = !typeStore.isTypeName(r.expenseType) &&
+        selectedCategories.includes(typeStore.categoryOf(r.expenseType))
+      if (!hitName && !hitLegacy) return false
+    }
 
     if (keywordLower.value) {
       const text = `${r.merchantName || ''} ${r.desc || ''} ${r.num || ''} ${r.invoiceNo || ''}`.toLowerCase()
@@ -161,7 +159,7 @@ const filtered = computed(() => {
 const hasAnyFilter = computed(() => countriesFilter.value.length > 0 || types.value.length > 0 || !!dateFrom.value || !!dateTo.value)
 const typeLabel = computed(() => {
   if (!types.value.length) return '全部消费类型'
-  if (types.value.length === 1) return typeInfo(types.value[0]).label
+  if (types.value.length === 1) return typeStore.labelOf(types.value[0])
   return `${types.value.length} 个类型`
 })
 const dateLabel = computed(() => {
@@ -225,58 +223,20 @@ function confirmDay({ selectedValues }) {
 }
 
 // ===== 卡片展示 =====
-const currencyOf = (r) => r.currency || COUNTRIES[r.country]?.currency || ''
-
-// 金额按币种小数位展示（JPY/IDR 等零小数位币种不显示 .00）
-function amountText(r) {
-  if (r.total == null) return '—'
-  const zeroDecimal = ['JPY', 'IDR', 'VND', 'KRW'].includes(currencyOf(r))
-  return Number(r.total).toLocaleString(undefined, {
-    minimumFractionDigits: zeroDecimal ? 0 : 2,
-    maximumFractionDigits: zeroDecimal ? 0 : 2,
-  })
-}
-
 const rmbText = (value) => `¥${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
-// 卡片只展示人民币：已入清单用清单金额，未入清单用参考汇率折算
-// 取不到汇率时显示破折号，不退回外币，避免与人民币口径混淆
+// 卡片只展示人民币，口径与详情页“人民币总价”一致：
+//   1) 优先用票据确认时算好并存下的 totalRmb
+//   2) 已入清单但没存总价时用清单金额
+//   3) 都没有就显示破折号（本地汇率台账已下线，不再现算）
 function rmbOf(r) {
   if (r.total == null) return '—'
+  if (r.totalRmb != null) return rmbText(r.totalRmb)
   if (r.listRmb != null) return rmbText(r.listRmb)
-
-  const rate = rateMap.value[currencyOf(r)]
-  if (!rate) return '—'
-  return rmbText(Math.round(Number(r.total) * Number(rate) * 100) / 100)
+  return '—'
 }
-
-// 是否为参考汇率折算（未入清单且取到了参考汇率）
-const isReference = (r) => r.listRmb == null && r.total != null && !!rateMap.value[currencyOf(r)]
 
 const merchantOf = (r) => r.merchantName || '未识别商户'
-
-// ===== 详情弹层 =====
-const active = ref(null)
-
-function openDetail(r) {
-  active.value = r
-}
-
-function previewActiveImage() {
-  const r = active.value
-  if (!r) return
-  const images = (Array.isArray(r.imageUrls) && r.imageUrls.length) ? r.imageUrls : (r.imageUrl ? [r.imageUrl] : [])
-  if (!images.length) return
-  showImagePreview({ images, startPosition: 0 })
-}
-
-const REVIEW_BADGES = {
-  PASS: { cls: 'badge-success', text: '自动通过' },
-  WARNING: { cls: 'badge-warning', text: '识别警告' },
-  MANUAL_REVIEW: { cls: 'badge-danger', text: '转人工' },
-}
-const activeDetails = computed(() => (Array.isArray(active.value?.details) ? active.value.details : []))
-const dash = (v) => (v == null || v === '' ? '—' : v)
 
 // ===== 长按进入多选 =====
 const selectionMode = ref(false)
@@ -327,7 +287,7 @@ function onCardClick(r) {
     toggleSelect(r)
     return
   }
-  openDetail(r)
+  router.push({ path: '/receipt/confirm', query: { id: r.id } })
 }
 
 const selectedReceipts = computed(() =>
@@ -387,26 +347,6 @@ async function batchAssign(tripId) {
   }
 }
 
-const showTypePicker = ref(false)
-
-async function batchChangeType(key) {
-  showTypePicker.value = false
-  if (!key || batchBusy.value) return
-  batchBusy.value = true
-  try {
-    const res = await api.batchExpenseType(selectedIds.value, key)
-    await receiptStore.fetchReceipts(true)
-    showToast(res.skipped?.length
-      ? `已调整 ${res.updated} 张，${res.skipped.length} 张因已入清单被跳过`
-      : `已调整 ${res.updated} 张`)
-    exitSelection()
-  } catch (e) {
-    showToast(e.message || '调整失败')
-  } finally {
-    batchBusy.value = false
-  }
-}
-
 function batchDelete() {
   if (!allEditable.value || batchBusy.value) return
   showConfirmDialog({
@@ -439,7 +379,6 @@ async function retryOne(r) {
   try {
     const updated = await api.retryReceipt(r.id)
     receiptStore.applyReceipt(updated)
-    if (active.value?.id === r.id) active.value = updated
     showToast('已重新提交识别')
   } catch (e) {
     showToast(e.message || '重试失败')
@@ -448,76 +387,6 @@ async function retryOne(r) {
   }
 }
 
-// ===== 单张：归入行程 / 删除 =====
-const tripSheetShow = ref(false)
-const assigning = ref(false)
-const tripActions = computed(() => {
-  const acts = []
-  const r = active.value
-  if (r?.tripId) acts.push({ name: '移出当前行程', tripId: 'REMOVE', color: '#e8463a' })
-  for (const t of assignableTrips.value) {
-    if (t.id === r?.tripId) continue
-    acts.push({ name: t.title, subname: `${t.num} · ${t.count}张`, tripId: t.id })
-  }
-  acts.push({ name: '➕ 新建行程', tripId: 'NEW' })
-  return acts
-})
-
-function openTripSheet() {
-  const s = active.value?.status
-  if (s !== 'confirmed' && s !== 'used') return showToast('票据确认核算后才可归集行程')
-  tripSheetShow.value = true
-}
-
-async function onTripSelect(action) {
-  tripSheetShow.value = false
-  if (!action?.tripId || assigning.value) return
-  if (action.tripId === 'NEW') {
-    router.push(`/trip/new?receiptId=${active.value.id}`)
-    return
-  }
-  assigning.value = true
-  try {
-    if (action.tripId === 'REMOVE') {
-      await api.removeTripReceipt(active.value.tripId, active.value.id)
-      active.value.tripId = null
-      showToast('已移出行程')
-    } else {
-      const res = await api.addTripReceipts(action.tripId, [active.value.id])
-      active.value.tripId = action.tripId
-      showToast(res.movedFrom?.length ? `已归集（从${res.movedFrom.length}个行程移入）` : '已归集')
-    }
-    tripStore.fetchTrips(true)
-  } catch (e) {
-    showToast(e.message || '操作失败')
-  } finally {
-    assigning.value = false
-  }
-}
-
-const deleting = ref(false)
-async function deleteActive() {
-  if (!active.value || deleting.value) return
-  showConfirmDialog({
-    title: '删除票据？',
-    message: `将删除 ${active.value.num}（${active.value.desc || '未命名'}），删除后不可恢复。`,
-    confirmButtonText: '删除',
-    confirmButtonColor: '#F53F3F',
-    cancelButtonText: '取消',
-  }).then(async () => {
-    deleting.value = true
-    try {
-      await api.deleteReceipt(active.value.id)
-      receiptStore.removeReceipt(active.value.id)
-      active.value = null
-      showToast('已删除')
-    } catch (e) {
-      showToast(e.message || '删除失败')
-    } finally {
-      deleting.value = false
-    }
-  }).catch(() => {})
-}
 </script>
 
 <template>
@@ -602,7 +471,7 @@ async function deleteActive() {
           <div class="rc-meta">
             <span>{{ r.date || '无日期' }}</span>
             <span class="dot">·</span>
-            <span>{{ typeInfo(r.expenseType).label }}</span>
+            <span>{{ typeStore.iconOf(r.expenseType) }} {{ typeStore.labelOf(r.expenseType) }}</span>
             <template v-if="r.tripId">
               <span class="dot">·</span>
               <span class="rc-trip">{{ tripNameOf(r.tripId) }}</span>
@@ -644,107 +513,12 @@ async function deleteActive() {
       <button class="bb-btn" type="button" :disabled="!allAssignable || batchBusy" @click="showTripPicker = true">
         <span class="bb-ico">🧳</span><span>归入行程</span>
       </button>
-      <button class="bb-btn" type="button" :disabled="!allEditable || batchBusy" @click="showTypePicker = true">
-        <span class="bb-ico">🏷️</span><span>改类型</span>
-      </button>
       <button class="bb-btn danger" type="button" :disabled="!allEditable || batchBusy" @click="batchDelete">
         <span class="bb-ico">🗑️</span><span>删除</span>
       </button>
     </div>
 
     <FloatAddButton to="/receipt/new" />
-
-    <!-- 详情弹层 -->
-    <van-popup :show="!!active" round position="bottom" style="max-width:420px;left:50%;transform:translateX(-50%)" @update:show="active = null">
-      <div v-if="active" style="padding:20px 16px 28px">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
-          <span class="tnum" style="font-weight:700">{{ active.num }}</span>
-          <span style="display:flex;gap:6px;align-items:center">
-            <span v-if="active.reviewStatus" class="badge" :class="REVIEW_BADGES[active.reviewStatus]?.cls">{{ REVIEW_BADGES[active.reviewStatus]?.text || active.reviewStatus }}</span>
-            <StatusBadge :status="active.status" />
-          </span>
-        </div>
-
-        <div
-          v-if="active.imageUrl"
-          class="detail-img"
-          @click="previewActiveImage"
-        >
-          <img :src="active.imageUrl" alt="">
-          <span class="detail-img-tip">🔍 点击放大</span>
-        </div>
-
-        <div class="detail-row"><span class="dl">日期</span><span class="dv">{{ dash(active.date) }}</span></div>
-        <div class="detail-row"><span class="dl">商户名称</span><span class="dv">{{ dash(active.merchantName) }}</span></div>
-        <div class="detail-row"><span class="dl">消费明细</span><span class="dv">{{ active.desc }}</span></div>
-        <div class="detail-row">
-          <span class="dl">票面金额</span>
-          <span class="dv tnum">{{ amountText(active) }} {{ currencyOf(active) }}</span>
-        </div>
-        <div v-if="rmbOf(active) !== '—'" class="detail-row">
-          <span class="dl">人民币{{ isReference(active) ? '（参考）' : '' }}</span>
-          <span class="dv tnum" style="font-weight:700;color:var(--primary)">{{ rmbOf(active) }}</span>
-        </div>
-        <div v-if="active.taxId" class="detail-row">
-          <span class="dl">税号{{ active.taxIdType ? `（${active.taxIdType}）` : '' }}</span>
-          <span class="dv">
-            {{ active.taxId }}
-            <span v-if="active.taxIdValid === false" style="color:var(--danger)">· 校验不通过</span>
-            <span v-else-if="active.taxIdValid === true" style="color:var(--success)">· 校验通过</span>
-          </span>
-        </div>
-        <div v-if="active.paymentMethod" class="detail-row">
-          <span class="dl">支付方式</span><span class="dv">{{ active.paymentMethod }}</span>
-        </div>
-        <div v-if="active.purpose" class="detail-row">
-          <span class="dl">用途说明</span><span class="dv">{{ active.purpose }}</span>
-        </div>
-        <div v-if="active.remark" class="detail-row">
-          <span class="dl">备注</span><span class="dv">{{ active.remark }}</span>
-        </div>
-        <div v-if="active.handwrittenNotes && active.handwrittenNotes.length" class="detail-row">
-          <span class="dl">手写备注</span><span class="dv">{{ active.handwrittenNotes.join('、') }}</span>
-        </div>
-        <div v-if="active.confidenceLevel" class="detail-row">
-          <span class="dl">识别分档</span>
-          <span class="dv">{{ { high: '清晰（高）', medium: '一般（中）', low: '模糊（低）' }[active.confidenceLevel] || active.confidenceLevel }}</span>
-        </div>
-        <div v-if="active.tripId" class="detail-row">
-          <span class="dl">所属行程</span><span class="dv" style="color:var(--primary)">{{ tripNameOf(active.tripId) }}</span>
-        </div>
-
-        <div v-if="activeDetails.length" style="margin-top:12px">
-          <div style="font-size:12px;font-weight:600;margin-bottom:6px">📋 识别明细（{{ activeDetails.length }}项）</div>
-          <div
-            v-for="(d, i) in activeDetails"
-            :key="i"
-            class="detail-item"
-          >
-            <div style="flex:1;min-width:0;word-break:break-all">{{ dash(d.name) }}</div>
-            <div style="text-align:right;white-space:nowrap;color:var(--text-secondary)">
-              <div>{{ d.quantity == null ? '—' : `x${d.quantity}` }}</div>
-              <div class="tnum" style="color:var(--text-primary);font-weight:500">{{ d.amount == null ? '—' : Number(d.amount).toLocaleString() }}</div>
-            </div>
-          </div>
-        </div>
-
-        <button
-          v-if="active.status === 'failed'"
-          class="btn btn-outline no-print" style="width:100%;margin-top:16px" type="button"
-          :disabled="!!retryingId" @click="retryOne(active)"
-        >{{ retryingId === active.id ? '提交中…' : '🔄 重试识别' }}</button>
-
-        <button
-          class="btn btn-outline no-print" style="width:100%;margin-top:16px" type="button"
-          :disabled="assigning" @click="openTripSheet"
-        >🧳 {{ active.tripId ? '更换行程 / 移出' : '归入行程' }}</button>
-        <button
-          v-if="active.status !== 'used'"
-          class="btn btn-outline no-print" style="width:100%;margin-top:10px;color:var(--danger);border-color:var(--danger)" type="button"
-          :disabled="deleting" @click="deleteActive"
-        >🗑️ 删除票据</button>
-      </div>
-    </van-popup>
 
     <!-- 日期弹层 -->
     <van-popup v-model:show="showDatePop" round position="bottom" style="max-width:420px;left:50%;transform:translateX(-50%)">
@@ -817,22 +591,6 @@ async function deleteActive() {
       @select="(a) => batchAssign(a.tripId)"
     />
 
-    <!-- 批量改消费类型 -->
-    <van-action-sheet
-      v-model:show="showTypePicker"
-      :actions="typeActions"
-      cancel-text="取消"
-      description="调整选中票据的消费类型"
-      @select="(a) => batchChangeType(a.key)"
-    />
-
-    <!-- 单张归入行程 -->
-    <van-action-sheet
-      v-model:show="tripSheetShow"
-      :actions="tripActions"
-      cancel-text="取消"
-      @select="onTripSelect"
-    />
   </div>
 </template>
 
@@ -1142,37 +900,6 @@ async function deleteActive() {
 .bb-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 .bb-btn.danger { color: var(--danger); }
 .bb-ico { font-size: 17px; line-height: 1; }
-
-/* ===== 详情弹层 ===== */
-.detail-img {
-  position: relative;
-  height: 160px;
-  margin-bottom: 12px;
-  border-radius: var(--radius);
-  overflow: hidden;
-  border: 1px solid var(--border-light);
-  background: var(--bg);
-  cursor: pointer;
-}
-.detail-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.detail-img-tip {
-  position: absolute;
-  right: 8px;
-  bottom: 8px;
-  padding: 2px 8px;
-  border-radius: 10px;
-  background: rgba(0, 0, 0, 0.45);
-  color: #fff;
-  font-size: 11px;
-}
-.detail-item {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  padding: 7px 0;
-  border-bottom: 1px solid var(--border-light);
-}
 
 /* ===== 弹层通用 ===== */
 .pop-body { padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); }

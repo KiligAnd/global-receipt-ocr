@@ -7,9 +7,10 @@
 import { copyFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { createSchema, CURRENCY_SEED } from './schema.js'
+import { createSchema } from './schema.js'
 import { toMinor, toRateInt, toRmbMinor } from './money.js'
 import { COUNTRIES } from '../src/config/countries.js'
+import { bizTypeOf } from './consumption-types.js'
 import { DEFAULT_OWNER_ID, DEFAULT_FINANCE_ID, DEMO_USERS } from './constants.js'
 
 export { DEFAULT_OWNER_ID, DEFAULT_FINANCE_ID }
@@ -39,17 +40,7 @@ function seedUsers(db) {
   for (const u of DEMO_USERS) ins.run(u.id, u.email, u.name, u.role, 'active', Date.now())
 }
 
-function seedRates(db) {
-  const ins = db.prepare(`
-    INSERT OR IGNORE INTO rates (id, currency, rate_int, effective_date, source, updated_by, created_at)
-    VALUES (?, ?, ?, ?, 'legacy-default', 'system', ?)
-  `)
-  const now = Date.now()
-  for (const [code, rate] of Object.entries(DEFAULT_RATES)) {
-    if (!CURRENCY_SEED.some((c) => c[0] === code)) continue
-    ins.run(randomUUID(), code, toRateInt(rate), '2026-01-01', now)
-  }
-}
+// 本地汇率台账已下线：不再向 rates 表写默认汇率，汇率统一由产品接口提供
 
 // 读取图片文件算 sha256；文件缺失时写入占位值，保证 NOT NULL 约束可过
 function imageMeta(uploadDir, url) {
@@ -368,33 +359,218 @@ function applyV4(db) {
   db.pragma('user_version = 4')
 }
 
-export function migrateIfNeeded(db, { dataDir, uploadDir }) {
-  const version = db.pragma('user_version', { simple: true })
-  if (version >= 4) return { fresh: false, migrated: false }
-
-  // 已经是 v3 的库：只补识别扩展字段
-  if (version >= 3) {
-    applyV4(db)
-    return { fresh: false, migrated: true, toVersion: 4 }
+// v5：报销类型与报销辅助字段
+// 清单加 biz_type/project_no，票据与明细加快照字段；差旅清单用 MULTI 占位币种表示多币种
+function applyV5(db) {
+  const addColumn = (table, column, type) => {
+    if (columnsOf(db, table).has(column)) return
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`)
   }
 
-  // 已经是 v2 的库：补 BIP 字段后再补识别字段
+  addColumn('expense_lists', 'biz_type', "TEXT NOT NULL DEFAULT 'TRAVEL'")
+  addColumn('expense_lists', 'project_no', 'TEXT')
+  for (const [column, type] of [
+    ['participants', 'TEXT'], ['participant_count', 'INTEGER'], ['project_no', 'TEXT'],
+  ]) {
+    addColumn('receipts', column, type)
+  }
+  for (const [column, type] of [
+    ['participants', 'TEXT'], ['participant_count', 'INTEGER'], ['project_no', 'TEXT'],
+  ]) {
+    addColumn('expense_items', column, type)
+  }
+
+  // 多币种占位币种：差旅清单可能出现多种币种，清单本身不再绑定单一币种与汇率
+  db.prepare("INSERT OR IGNORE INTO currencies (code, exponent, symbol, name) VALUES ('MULTI', 2, '¤', '多币种')").run()
+
+  // 历史清单按明细票据的多数派回填报销类型；其余保持默认 TRAVEL
+  const lists = db.prepare('SELECT id FROM expense_lists').all()
+  const itemsOf = db.prepare(`
+    SELECT r.expense_type FROM expense_items i
+    JOIN receipts r ON r.id = i.receipt_id
+    WHERE i.list_id = ?
+  `)
+  for (const list of lists) {
+    const types = itemsOf.all(list.id).map((r) => r.expense_type)
+    if (!types.length) continue
+    const travelCount = types.filter((t) => bizTypeOf(t) === 'TRAVEL').length
+    const biz = travelCount * 2 >= types.length ? 'TRAVEL' : 'PRIVATE'
+    db.prepare('UPDATE expense_lists SET biz_type = ? WHERE id = ?').run(biz, list.id)
+  }
+
+  db.prepare('INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+    .run(5, 'v5-biz-type', Date.now())
+  db.pragma('user_version = 5')
+}
+
+// v6：票据级报销类型
+// 消费类型能映射到差旅费/材料费时自动定；「其他」这类映射不明确的由业务员手选后落库，
+// 之后入清单校验、导出与 BIP 都以票据上的 biz_type 为准
+function applyV6(db) {
+  const addColumn = (table, column, type) => {
+    if (columnsOf(db, table).has(column)) return
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`)
+  }
+
+  addColumn('receipts', 'biz_type', 'TEXT')
+  addColumn('expense_items', 'biz_type', 'TEXT')
+
+  // 历史票据按消费类型映射回填，避免入清单时出现空值
+  const rows = db.prepare('SELECT id, expense_type FROM receipts').all()
+  const updateReceipt = db.prepare('UPDATE receipts SET biz_type = ? WHERE id = ?')
+  for (const row of rows) {
+    updateReceipt.run(bizTypeOf(row.expense_type), row.id)
+  }
+
+  // 清单明细快照跟随票据
+  db.prepare(`
+    UPDATE expense_items SET biz_type = (
+      SELECT r.biz_type FROM receipts r WHERE r.id = expense_items.receipt_id
+    ) WHERE biz_type IS NULL
+  `).run()
+
+  db.prepare('INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+    .run(6, 'v6-receipt-biz-type', Date.now())
+  db.pragma('user_version = 6')
+}
+
+// v7：票据汇率快照
+// 确认时由服务端调产品接口取汇率，业务员只读；历史数据不批量调接口，按本地台账回填
+function applyV7(db) {
+  const addColumn = (table, column, type) => {
+    if (columnsOf(db, table).has(column)) return
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`)
+  }
+
+  addColumn('receipts', 'rate_int', 'INTEGER')
+  addColumn('receipts', 'rate_date', 'TEXT')
+  addColumn('receipts', 'rate_source', 'TEXT')
+  addColumn('expense_items', 'rate_date', 'TEXT')
+
+  const rows = db.prepare('SELECT id, currency, bill_date FROM receipts').all()
+  const findRate = db.prepare(`
+    SELECT rate_int, effective_date FROM rates
+    WHERE currency = ? AND effective_date <= ?
+    ORDER BY effective_date DESC, created_at DESC LIMIT 1
+  `)
+  const updateReceipt = db.prepare('UPDATE receipts SET rate_int = ?, rate_date = ?, rate_source = ? WHERE id = ?')
+  const today = new Date().toISOString().slice(0, 10)
+  for (const row of rows) {
+    if (row.currency === 'CNY') {
+      updateReceipt.run(1000000, row.bill_date || null, 'LOCAL', row.id)
+      continue
+    }
+    // 外币按“不晚于票据日期”的台账记录回填，与旧口径保持一致
+    const hit = findRate.get(row.currency, row.bill_date || today)
+    if (hit) updateReceipt.run(hit.rate_int, hit.effective_date, 'LOCAL', row.id)
+  }
+
+  // 明细快照：汇率日期优先跟随票据，缺失时用开票日期兜底
+  db.prepare(`
+    UPDATE expense_items SET rate_date = (
+      SELECT r.rate_date FROM receipts r WHERE r.id = expense_items.receipt_id
+    ) WHERE rate_date IS NULL
+  `).run()
+  db.prepare('UPDATE expense_items SET rate_date = bill_date WHERE rate_date IS NULL').run()
+
+  db.prepare('INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+    .run(7, 'v7-receipt-rate', Date.now())
+  db.pragma('user_version = 7')
+}
+
+// v8：人民币总价快照
+// 确认时按汇率一次算好落库，建清单/导出不再各自重算，保证金额与汇率一致
+function applyV8(db) {
+  const addColumn = (table, column, type) => {
+    if (columnsOf(db, table).has(column)) return
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`)
+  }
+
+  addColumn('receipts', 'rmb_amount', 'INTEGER')
+
+  // 有金额和汇率的历史票据直接回填；CNY 汇率按 1
+  const rows = db.prepare('SELECT id, currency, total_amount, rate_int FROM receipts').all()
+  const updateReceipt = db.prepare('UPDATE receipts SET rmb_amount = ? WHERE id = ?')
+  for (const row of rows) {
+    if (row.total_amount == null) continue
+    const rateInt = row.rate_int || (row.currency === 'CNY' ? 1000000 : null)
+    if (!rateInt) continue
+    updateReceipt.run(toRmbMinor(row.total_amount, rateInt, row.currency), row.id)
+  }
+
+  db.prepare('INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+    .run(8, 'v8-receipt-rmb', Date.now())
+  db.pragma('user_version = 8')
+}
+
+export function migrateIfNeeded(db, { dataDir, uploadDir }) {
+  const version = db.pragma('user_version', { simple: true })
+  if (version >= 8) return { fresh: false, migrated: false }
+
+  // 已经是 v7 的库：只补人民币总价
+  if (version >= 7) {
+    applyV8(db)
+    return { fresh: false, migrated: true, toVersion: 8 }
+  }
+
+  // 已经是 v6 的库：先补汇率快照，再补人民币总价
+  if (version >= 6) {
+    applyV7(db)
+    applyV8(db)
+    return { fresh: false, migrated: true, toVersion: 8 }
+  }
+
+  // 已经是 v5 的库：补票据级报销类型 → 汇率 → 人民币总价
+  if (version >= 5) {
+    applyV6(db)
+    applyV7(db)
+    applyV8(db)
+    return { fresh: false, migrated: true, toVersion: 8 }
+  }
+
+  // 已经是 v4 的库：补报销类型相关字段后再补汇率与人民币总价
+  if (version >= 4) {
+    applyV5(db)
+    applyV6(db)
+    applyV7(db)
+    applyV8(db)
+    return { fresh: false, migrated: true, toVersion: 8 }
+  }
+
+  // 已经是 v3 的库：补识别字段后再补后续版本
+  if (version >= 3) {
+    applyV4(db)
+    applyV5(db)
+    applyV6(db)
+    applyV7(db)
+    applyV8(db)
+    return { fresh: false, migrated: true, toVersion: 8 }
+  }
+
+  // 已经是 v2 的库：依次补齐所有版本
   if (version >= 2) {
     applyV3(db)
     applyV4(db)
-    return { fresh: false, migrated: true, toVersion: 4 }
+    applyV5(db)
+    applyV6(db)
+    applyV7(db)
+    applyV8(db)
+    return { fresh: false, migrated: true, toVersion: 8 }
   }
 
   const hasOld = tableExists(db, 'receipts') && columnsOf(db, 'receipts').has('total_price')
   if (!hasOld) {
     createSchema(db)
     seedUsers(db)
-    seedRates(db)
     db.prepare('INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
       .run(2, 'init-v2', Date.now())
     applyV3(db)
     applyV4(db)
-    return { fresh: true, migrated: true, toVersion: 4 }
+    applyV5(db)
+    applyV6(db)
+    applyV7(db)
+    applyV8(db)
+    return { fresh: true, migrated: true, toVersion: 8 }
   }
 
   // 旧库：先落盘 WAL，保证备份文件包含最新数据
@@ -418,7 +594,6 @@ export function migrateIfNeeded(db, { dataDir, uploadDir }) {
 
     createSchema(db)
     seedUsers(db)
-    seedRates(db)
 
     expect = migrateV1(db, { uploadDir })
     verifyMigration(db, expect)
@@ -442,5 +617,9 @@ export function migrateIfNeeded(db, { dataDir, uploadDir }) {
 
   applyV3(db)
   applyV4(db)
+  applyV5(db)
+  applyV6(db)
+  applyV7(db)
+  applyV8(db)
   return { fresh: false, migrated: true, expect }
 }

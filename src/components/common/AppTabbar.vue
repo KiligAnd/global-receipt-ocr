@@ -8,7 +8,7 @@ const tabs = [
 </script>
 
 <template>
-  <van-tabbar route class="no-print">
+  <van-tabbar route>
     <van-tabbar-item v-for="t in tabs" :key="t.to" :to="t.to">
       <span>{{ t.label }}</span>
       <template #icon>

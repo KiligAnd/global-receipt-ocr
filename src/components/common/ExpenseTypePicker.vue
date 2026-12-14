@@ -1,23 +1,25 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { EXPENSE_TYPES } from '@/config/expenseTypes'
+import { useConsumptionTypeStore } from '@/stores/consumptionType'
 
 // 消费类型选择弹层：底部弹出 + 搜索 + 多选
-// 与 CountryPicker 保持同样的交互（点开→搜索→勾选→确定），避免两个筛选入口手感不一致
+// 选项来自接口字典（中文名），已选值也是中文名
 const props = defineProps({
   show: Boolean,
   modelValue: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['update:show', 'update:modelValue'])
 
+const typeStore = useConsumptionTypeStore()
 const keyword = ref('')
 const draft = ref([])
 
-// 每次打开时同步外部值并清空搜索
+// 每次打开时同步外部值并清空搜索，同时确保类型字典已加载（首次可能还没拉到）
 watch(
   () => props.show,
   (visible) => {
     if (!visible) return
+    typeStore.fetchTypes()
     keyword.value = ''
     draft.value = [...props.modelValue]
   }
@@ -25,8 +27,9 @@ watch(
 
 const filtered = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  if (!kw) return EXPENSE_TYPES
-  return EXPENSE_TYPES.filter((t) => `${t.label} ${t.key} ${t.code || ''}`.toLowerCase().includes(kw))
+  const list = typeStore.options
+  if (!kw) return list
+  return list.filter((t) => `${t.label} ${t.value} ${t.code || ''}`.toLowerCase().includes(kw))
 })
 
 function toggle(key) {
@@ -53,15 +56,15 @@ function confirm() {
     <div class="tp-list">
       <button
         v-for="t in filtered"
-        :key="t.key"
+        :key="t.value"
         type="button"
         class="tp-item"
-        :class="{ active: draft.includes(t.key) }"
-        @click="toggle(t.key)"
+        :class="{ active: draft.includes(t.value) }"
+        @click="toggle(t.value)"
       >
-        <span class="tp-icon">{{ t.icon }}</span>
+        <span class="tp-icon">{{ typeStore.iconOf(t.value) }}</span>
         <span class="tp-name">{{ t.label }}</span>
-        <span v-if="draft.includes(t.key)" class="tp-check">✓</span>
+        <span v-if="draft.includes(t.value)" class="tp-check">✓</span>
       </button>
       <div v-if="!filtered.length" class="tp-empty">没有匹配的类型</div>
     </div>

@@ -14,11 +14,15 @@ import tripsRouter from './routes/trips.js'
 import reviewsRouter from './routes/reviews.js'
 import ratesRouter from './routes/rates.js'
 import ocrRouter from './routes/ocr.js'
+import metaRouter from './routes/meta.js'
+import { refreshConsumptionTypes } from './consumption-types.js'
 
 loadEnv()
 const boot = initDb()
 if (boot.migrated) console.log('[db] 已完成 v1 → v2 数据迁移')
 startQueue()
+// 启动时预热消费类型字典（失败不影响启动，走本地兜底）
+refreshConsumptionTypes(true)
 
 const app = express()
 // 批量上传 50 张压缩后的 base64，体积会到 20MB 以上，这里放宽上限
@@ -39,6 +43,7 @@ app.use('/api/trips', tripsRouter)
 app.use('/api/reviews', reviewsRouter)
 app.use('/api/rates', ratesRouter)
 app.use('/api/ocr', ocrRouter)
+app.use('/api/meta', metaRouter)
 
 // 演示数据重置
 app.post('/api/reset-demo', (req, res) => {

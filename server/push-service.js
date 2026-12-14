@@ -175,12 +175,16 @@ export async function pushListToBip(listId, actor) {
       return { id: row.bip_bill_id, no: row.bip_bill_no }
     })
 
+    // 多币种差旅清单：报销单按人民币口径，账单仍用各自票据币种
+    const isMultiCurrency = list.currency === 'MULTI'
     const report = await createReport({
       listNo: list.num,
       externalRef: list.num,
+      // 报销类型：TRAVEL=差旅费用报销单，PRIVATE=报账单-对私
+      bizType: list.biz_type || 'TRAVEL',
       amount: fromMinor(list.total_rmb, 'CNY'),
-      rate: fromRateInt(list.rate_int),
-      currency: list.currency,
+      rate: isMultiCurrency ? 1 : fromRateInt(list.rate_int),
+      currency: isMultiCurrency ? 'CNY' : list.currency,
       bills,
     })
     reportId = report.id

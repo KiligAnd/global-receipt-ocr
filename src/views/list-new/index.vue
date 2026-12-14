@@ -1,20 +1,21 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { showToast, showConfirmDialog } from 'vant'
+import { showToast } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import CountryPicker from '@/components/common/CountryPicker.vue'
-import { EXPENSE_TYPES } from '@/config/expenseTypes'
-import { fmtForeign, fmtRmb, DEFAULT_RATES, currencyOf } from '@/utils/format'
+import { fmtForeign, fmtRmb, fmtMoney, currencyOf } from '@/utils/format'
 import { useReceiptStore } from '@/stores/receipt'
 import { useExpenseListStore } from '@/stores/expenseList'
 import { useTripStore } from '@/stores/trip'
+import { useConsumptionTypeStore } from '@/stores/consumptionType'
 
 const route = useRoute()
 const router = useRouter()
 const receiptStore = useReceiptStore()
 const listStore = useExpenseListStore()
 const tripStore = useTripStore()
+const typeStore = useConsumptionTypeStore()
 
 // 行程详情「创建费用清单」带tripId进入时自动预选并直接进入第二步
 onMounted(async () => {
@@ -89,6 +90,26 @@ function confirmTrips() {
 const filters = ref({ country: 'DE', from: '', to: '', types: [] })
 const cur = computed(() => COUNTRIES[filters.value.country])
 
+// 报销类型：差旅费 TRAVEL（多币种、票据级汇率）/ 材料费 PRIVATE（单币种）
+const bizType = ref('TRAVEL')
+const projectNo = ref('')
+const isTravel = computed(() => bizType.value === 'TRAVEL')
+
+// 切换报销类型：清空已选类型与票据，避免把不匹配的票带进清单
+function changeBizType(next) {
+  if (bizType.value === next) return
+  bizType.value = next
+  filters.value.types = []
+  selectedIds.value = []
+  items.value = []
+  projectNo.value = ''
+}
+
+// 单张票的折算汇率：只用票据确认时存下的汇率（本地台账已下线）
+function rateOf(receipt) {
+  return receipt.rate ?? null
+}
+
 function toggleType(key) {
   const arr = filters.value.types
   const i = arr.indexOf(key)
@@ -102,12 +123,19 @@ const candidates = computed(() => {
   return receiptStore.receipts
     .filter((r) => {
       if (r.status === 'pending') return false
+      // 只出当前报销类型对应的票据：优先用票据上已定的报销类型，老数据按消费类型映射兜底
+      if ((r.bizType || typeStore.bizTypeOf(r.expenseType)) !== bizType.value) return false
       // 手动筛选条件（国家/日期/类型），未选行程或未归集票据时使用
+      // 消费类型按中文名匹配；老数据是小写类别时按类别归属兜底
+      const typeHit = !filters.value.types.length ||
+        filters.value.types.includes(r.expenseType) ||
+        (!typeStore.isTypeName(r.expenseType) &&
+          filters.value.types.some((t) => typeStore.categoryOf(t) === typeStore.categoryOf(r.expenseType)))
       const matchManual =
         r.country === filters.value.country &&
         (!filters.value.from || r.date >= filters.value.from) &&
         (!filters.value.to || r.date <= filters.value.to) &&
-        (!filters.value.types.length || filters.value.types.includes(r.expenseType))
+        typeHit
       if (!hasTrip) return matchManual
       // 已选行程：归集到所选行程的票据全量带出（跨国家/日期外也能带全）；归集到其它行程的排除
       if (r.tripId) return ids.has(r.tripId)
@@ -149,22 +177,25 @@ const selectedForeignTotal = computed(() =>
 const round2 = (n) => Math.round(n * 100) / 100
 const items = ref([])
 const title = ref('')
-const submitting = ref(false)
 
 function goStep3() {
   if (!selectedIds.value.length) return showToast('请至少勾选一张票据')
-  const rate = DEFAULT_RATES[currencyOf(filters.value.country)] ?? 1
+  // 汇率用票据确认时存下的值（业务员不能改），缺失才用参考值兜底展示；服务端入单时同样以票据汇率优先
   items.value = candidates.value
     .filter((r) => selectedIds.value.includes(r.id))
-    .map((r) => ({
-      receiptId: r.id,
-      date: r.date,
-      desc: r.desc,
-      totalPrice: r.total,
-      rate,
-      rmb: round2(r.total * rate),
-      remark: '',
-    }))
+    .map((r) => {
+      const rate = rateOf(r)
+      return {
+        receiptId: r.id,
+        date: r.date,
+        desc: r.desc,
+        currency: r.currency,
+        totalPrice: r.total,
+        rate,
+        rmb: rate ? round2(r.total * rate) : 0,
+        remark: '',
+      }
+    })
   if (!title.value) {
     const ts = selectedTrips.value
     if (ts.length === 1) {
@@ -178,16 +209,16 @@ function goStep3() {
   step.value = 3
 }
 
-function onRateInput(it) {
-  it.rmb = round2(it.totalPrice * (parseFloat(it.rate) || 0))
-}
-
 const foreignTotal = computed(() => items.value.reduce((s, it) => s + it.totalPrice, 0))
 const rmbTotal = computed(() => items.value.reduce((s, it) => s + it.rmb, 0))
 
 function buildPayload() {
   return {
     title: title.value.trim(),
+    // 报销类型决定可入单的消费类型与导出模板；差旅费多币种，不传清单币种与汇率
+    bizType: bizType.value,
+    projectNo: bizType.value === 'PRIVATE' ? projectNo.value.trim() : null,
+    currency: bizType.value === 'PRIVATE' ? currencyOf(filters.value.country) : undefined,
     country: filters.value.country,
     tripIds: selectedTripIds.value.length ? selectedTripIds.value : null, // 来源行程（多选，追溯展示）
     items: items.value.map(({ receiptId, rate, rmb, remark }) => ({ receiptId, rate, rmb, remark })),
@@ -207,31 +238,6 @@ async function saveDraft() {
   }
 }
 
-// 打印：二次确认 → 服务端事务级联锁定（BR-303/BR-304/BR-401）
-function submitPrint() {
-  if (!title.value.trim()) return showToast('请填写清单标题')
-  if (!items.value.length) return showToast('清单明细为空')
-  if (submitting.value) return
-  showConfirmDialog({
-    title: '确认打印清单？',
-    message: `打印只记录打印时间，不再锁定票据；审核通过后票据才会标记为「已使用」。共 ${items.value.length} 张，确认打印？`,
-    confirmButtonText: '确认打印',
-    cancelButtonText: '再检查下',
-  }).then(async () => {
-    submitting.value = true
-    try {
-      const list = await listStore.createList(buildPayload())
-      await listStore.printList(list.id)
-      showToast('清单已保存并打印，可继续提交审核')
-      setTimeout(() => router.replace(`/list/${list.id}`), 900)
-    } catch (e) {
-      showToast(e.message || '打印失败')
-    } finally {
-      submitting.value = false
-    }
-  }).catch(() => {})
-}
-
 function goBack() {
   if (step.value > 1) step.value--
   else router.back()
@@ -240,7 +246,7 @@ function goBack() {
 
 <template>
   <div>
-    <div class="page-header no-print">
+    <div class="page-header">
       <button class="btn btn-sm btn-outline back-btn" type="button" @click="goBack()">← 返回</button>
       <h1>创建费用清单</h1>
     </div>
@@ -250,6 +256,21 @@ function goBack() {
       <template v-if="step === 1">
         <div class="step-section">
           <div class="step-header"><span class="step-num">1</span>筛选票据</div>
+        </div>
+        <!-- 报销类型：决定哪些消费类型可以进这张清单 -->
+        <div class="card" style="margin-bottom:10px">
+          <label class="form-label">报销类型</label>
+          <div class="type-tabs">
+            <button
+              v-for="b in typeStore.bizTypes" :key="b.code" type="button"
+              class="type-tab" :class="{ active: bizType === b.code }"
+              @click="changeBizType(b.code)"
+            >{{ b.name }}</button>
+          </div>
+          <div v-if="!isTravel" class="form-group" style="margin:10px 0 0">
+            <label class="form-label">项目或课题号（清单默认值，票据可覆盖）</label>
+            <input v-model="projectNo" class="form-input" placeholder="如：PGTP2024000022K">
+          </div>
         </div>
         <div class="card" style="margin-bottom:10px">
           <div class="form-group" style="margin-bottom:0">
@@ -263,7 +284,7 @@ function goBack() {
         </div>
         <div class="card">
           <div class="form-group">
-            <label class="form-label">出差国家（单币种清单）</label>
+            <label class="form-label">出差国家</label>
             <input
               class="form-input" readonly :value="`${cur.flag} ${cur.name}（${cur.currency}）`"
               @click="countryPickerShow = true"
@@ -283,9 +304,9 @@ function goBack() {
             <label class="form-label">消费类型（多选）</label>
             <div class="type-tabs">
               <button
-                v-for="t in EXPENSE_TYPES" :key="t.key" type="button"
-                class="type-tab" :class="{ active: filters.types.includes(t.key) }"
-                @click="toggleType(t.key)"
+                v-for="t in typeStore.optionsOfBiz(bizType)" :key="t.value" type="button"
+                class="type-tab" :class="{ active: filters.types.includes(t.value) }"
+                @click="toggleType(t.value)"
               >{{ t.label }}</button>
             </div>
           </div>
@@ -323,7 +344,8 @@ function goBack() {
                 <span v-if="r.status === 'used'" style="color:var(--danger)">已用于 {{ r.usedIn }}，不可重复报销</span>
               </div>
             </div>
-            <div class="ck-price tnum">{{ fmtForeign(r.total, r.country) }}</div>
+            <!-- 差旅费按票据自己的币种显示，材料费清单是单币种，沿用清单国家币种 -->
+            <div class="ck-price tnum">{{ isTravel ? fmtMoney(r.total, r.currency) : fmtForeign(r.total, r.country) }}</div>
           </label>
           <div v-if="!candidates.length" class="empty-state">
             <div class="empty-icon">🗂️</div>
@@ -333,7 +355,7 @@ function goBack() {
 
         <div class="fixed-bottom-bar">
           <div style="font-size:13px">
-            <span>{{ selectedIds.length }}</span>张 · 合计 <strong class="tnum">{{ fmtForeign(selectedForeignTotal, filters.country) }}</strong>
+            <span>{{ selectedIds.length }}</span>张 · 合计 <strong class="tnum">{{ isTravel ? '多币种' : fmtForeign(selectedForeignTotal, filters.country) }}</strong>
           </div>
           <button class="btn btn-primary btn-sm" style="padding:10px 20px" :disabled="!selectedIds.length" @click="goStep3">下一步：编辑清单</button>
         </div>
@@ -360,14 +382,14 @@ function goBack() {
               <tr v-for="it in items" :key="it.receiptId">
                 <td class="tnum">{{ it.date.slice(5) }}</td>
                 <td style="max-width:88px;overflow:hidden;text-overflow:ellipsis" :title="it.desc">{{ it.desc }}</td>
-                <td class="tnum">{{ fmtForeign(it.totalPrice, filters.country) }}</td>
-                <td><input v-model="it.rate" type="number" step="0.0001" inputmode="decimal" @input="onRateInput(it)"></td>
-                <td class="tnum" style="color:var(--primary);font-weight:600">{{ fmtRmb(it.rmb) }}</td>
+                <td class="tnum">{{ isTravel ? fmtMoney(it.totalPrice, it.currency) : fmtForeign(it.totalPrice, filters.country) }}</td>
+                <td class="tnum">{{ it.rate ?? '—' }}</td>
+                <td class="tnum" style="color:var(--primary);font-weight:600">{{ it.rate ? fmtRmb(it.rmb) : '—' }}</td>
                 <td><input v-model="it.remark" type="text" placeholder="备注"></td>
               </tr>
               <tr class="total-row">
                 <td colspan="2">合计</td>
-                <td class="tnum">{{ fmtForeign(foreignTotal, filters.country) }}</td>
+                <td class="tnum">{{ isTravel ? '多币种' : fmtForeign(foreignTotal, filters.country) }}</td>
                 <td></td>
                 <td class="tnum" style="color:var(--primary)">{{ fmtRmb(rmbTotal) }}</td>
                 <td></td>
@@ -382,7 +404,6 @@ function goBack() {
           </div>
           <div style="display:flex;gap:8px">
             <button class="btn btn-outline btn-sm" style="padding:10px 16px" @click="saveDraft">保存</button>
-            <button class="btn btn-primary btn-sm" style="padding:10px 16px" :disabled="submitting" @click="submitPrint">🖨️ 打印清单</button>
           </div>
         </div>
       </template>

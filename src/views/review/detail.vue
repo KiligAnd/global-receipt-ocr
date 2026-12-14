@@ -86,7 +86,7 @@ async function reject() {
 
 <template>
   <div>
-    <div class="page-header no-print">
+    <div class="page-header">
       <button class="btn btn-sm btn-outline back-btn" type="button" @click="router.back()">← 返回</button>
       <h1>审核清单</h1>
     </div>
@@ -162,7 +162,7 @@ async function reject() {
         </table>
       </div>
 
-      <div v-if="list.status === 'pending_review'" class="upload-actions no-print">
+      <div v-if="list.status === 'pending_review'" class="upload-actions">
         <button class="btn btn-primary" :disabled="!canApprove || submitting" @click="approve">
           ✅ 通过审核{{ canApprove ? '' : '（有阻断项）' }}
         </button>

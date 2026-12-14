@@ -88,6 +88,10 @@ CREATE TABLE IF NOT EXISTS expense_lists (
   num           TEXT NOT NULL UNIQUE,
   owner_id      TEXT NOT NULL REFERENCES users(id),
   title         TEXT NOT NULL,
+  -- 报销类型：TRAVEL=差旅费，PRIVATE=报账单-对私（材料费）；决定可入单的消费类型与导出模板
+  biz_type      TEXT NOT NULL DEFAULT 'TRAVEL' CHECK (biz_type IN ('TRAVEL','PRIVATE')),
+  -- 项目或课题号：清单级默认值，票据级可覆盖（材料费模板用）
+  project_no    TEXT,
   country       TEXT,
   currency      TEXT NOT NULL REFERENCES currencies(code),
   rate_int      INTEGER NOT NULL,
@@ -158,6 +162,22 @@ CREATE TABLE IF NOT EXISTS receipts (
   expense_type_ocr        TEXT,   -- 模型建议的消费类型
   expense_type_selected   TEXT,   -- 暂存时业务员选择的消费类型（用于对比提示）
   expense_type_confidence TEXT,
+
+  -- v5：报销辅助信息（票据级，手工填写）
+  participants            TEXT,   -- 主要人员，顿号/逗号分隔
+  participant_count       INTEGER, -- 人数（按主要人员去重计数）
+  project_no              TEXT,   -- 项目或课题号（材料费模板用，默认带出清单级）
+
+  -- v6：票据级报销类型（TRAVEL=差旅费，PRIVATE=材料费）
+  -- 消费类型能映射时自动写入；「其他」由业务员在确认页手选
+  biz_type                TEXT,
+
+  -- v7：汇率快照（确认时由服务端取，业务员只读）
+  rate_int                INTEGER, -- 汇率 ×1e6（人民币/单位外币）
+  rate_date               TEXT,    -- 接口返回的汇率日期，周末/节假日会早于票据日期
+  rate_source             TEXT,    -- API / LOCAL / LOCAL_FALLBACK
+  -- v8：人民币总价（分），确认时按汇率换算后落库
+  rmb_amount              INTEGER,
 
   status            TEXT NOT NULL DEFAULT 'queued'
                     CHECK (status IN ('queued','recognizing','pending','confirmed','used','failed')),
@@ -237,6 +257,14 @@ CREATE TABLE IF NOT EXISTS expense_items (
   rate_int     INTEGER NOT NULL,
   rmb_amount   INTEGER NOT NULL,
   remark       TEXT,
+  -- v5：报销辅助信息快照（入单时从票据带过来，之后不受票据改动影响）
+  participants      TEXT,
+  participant_count INTEGER,
+  project_no        TEXT,
+  -- v6：报销类型快照（TRAVEL/PRIVATE）
+  biz_type          TEXT,
+  -- v7：汇率日期快照（汇率本身在 rate_int）
+  rate_date         TEXT,
   -- BIP 推送（明细粒度 = 一张票 = 一张账单）
   bip_bill_id    TEXT,
   bip_bill_no    TEXT,
@@ -348,20 +376,6 @@ CREATE TABLE IF NOT EXISTS list_checks (
   created_at  INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS exports (
-  id            TEXT PRIMARY KEY,
-  list_id       TEXT NOT NULL REFERENCES expense_lists(id) ON DELETE CASCADE,
-  version       INTEGER NOT NULL,
-  format        TEXT NOT NULL,
-  file_name     TEXT NOT NULL,
-  item_count    INTEGER NOT NULL,
-  total_foreign INTEGER NOT NULL,
-  total_rmb     INTEGER NOT NULL,
-  exported_by   TEXT REFERENCES users(id),
-  created_at    INTEGER NOT NULL,
-  UNIQUE (list_id, version)
-);
-
 CREATE TABLE IF NOT EXISTS reject_reasons (
   code   TEXT PRIMARY KEY,
   name   TEXT NOT NULL,
@@ -410,6 +424,7 @@ CREATE INDEX IF NOT EXISTS idx_push_batches_list     ON push_batches(list_id, re
 // 币种主数据：含小数位与展示符号。新增国家时在这里补一行即可
 export const CURRENCY_SEED = [
   ['CNY', 2, '¥', '人民币'],
+  ['MULTI', 2, '¤', '多币种'],
   ['USD', 2, '$', '美元'],
   ['EUR', 2, '€', '欧元'],
   ['JPY', 0, '¥', '日元'],

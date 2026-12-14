@@ -3,12 +3,14 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { showToast, showConfirmDialog } from 'vant'
 import { COUNTRIES } from '@/config/countries'
-import { fmtForeign, fmtRmb, fmtTs } from '@/utils/format'
+import { fmtForeign, fmtRmb, fmtMoney, fmtTs } from '@/utils/format'
+import { useConsumptionTypeStore } from '@/stores/consumptionType'
 import { api } from '@/services/api'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 
 const route = useRoute()
 const router = useRouter()
+const typeStore = useConsumptionTypeStore()
 
 const list = ref(null)
 const loadError = ref('')
@@ -18,6 +20,8 @@ const pushing = ref(false)
 const withdrawing = ref(false)
 
 onMounted(async () => {
+  // 报销类型字典只用来显示名称，失败时用本地兜底，不阻塞详情
+  typeStore.fetchTypes()
   await load()
 })
 
@@ -38,7 +42,7 @@ async function pushBip() {
   try {
     await showConfirmDialog({
       title: '推送 BIP？',
-      message: `将为清单内 ${list.value.itemCount} 张票据生成账单，并生成 1 张差旅费报销单。推送成功后票据将锁定为已使用。`,
+      message: `将为清单内 ${list.value.itemCount} 张票据生成账单，并生成 1 张${bipName.value}。推送成功后票据将锁定为已使用。`,
       confirmButtonText: '推送',
       cancelButtonText: '取消',
     })
@@ -86,6 +90,29 @@ const blockCount = computed(() => review.value?.opinions?.filter((o) => o.level 
 const warnCount = computed(() => review.value?.opinions?.filter((o) => o.level === 'warn').length || 0)
 const lastReject = computed(() => review.value?.reviews?.find((r) => r.decision === 'rejected') || null)
 
+// 差旅费清单固定是多币种：清单本身没有汇率，汇率跟着每张票走
+const isMulti = computed(() => list.value?.currency === 'MULTI')
+const bizLabel = computed(() => typeStore.bizLabelOf(list.value?.bizType))
+// 推送提示里的单据名跟报销类型走：差旅费用报销单 / 报账单-对私
+const bipName = computed(() => {
+  const biz = list.value?.bizType || 'TRAVEL'
+  return typeStore.bizTypes.find((b) => b.code === biz)?.bipName || '差旅费用报销单'
+})
+
+// 明细金额：单币种沿用国家符号，多币种按票据自己的币种显示
+function itemMoney(item) {
+  if (isMulti.value) return fmtMoney(item.totalPrice, item.currency)
+  return fmtForeign(item.totalPrice, list.value.country)
+}
+
+// 明细里的辅助信息：主要人员与项目或课题号按票填写，有就显示一行
+function itemExtra(item) {
+  const rows = []
+  if (item.participants) rows.push(`👤 ${item.participants}`)
+  if (item.projectNo) rows.push(`🔖 ${item.projectNo}`)
+  return rows
+}
+
 // 提交审核：提交后由财务审核，通过才锁票
 async function submitReview() {
   try {
@@ -121,16 +148,6 @@ async function recallReview() {
     showToast('已收回，清单回到保存状态')
   } catch (e) {
     showToast(e.message || '收回失败')
-  }
-}
-
-// 打印：只记录打印时间，不再锁票
-async function confirmPrint() {
-  try {
-    list.value = await api.printList(list.value.id)
-    window.print()
-  } catch (e) {
-    showToast(e.message || '打印失败')
   }
 }
 
@@ -172,7 +189,7 @@ async function removeList() {
 
 <template>
   <div>
-    <div class="page-header no-print">
+    <div class="page-header">
       <button class="btn btn-sm btn-outline back-btn" type="button" @click="router.back()">← 返回</button>
       <h1>费用清单详情</h1>
     </div>
@@ -186,12 +203,15 @@ async function removeList() {
         <div style="font-size:15px;font-weight:600;margin-bottom:6px">{{ list.title }}</div>
         <div style="font-size:12px;color:var(--text-secondary);line-height:1.9">
           <div v-if="list.country && COUNTRIES[list.country]">
-            🌍 出差国家：{{ COUNTRIES[list.country].flag }} {{ COUNTRIES[list.country].name }}（{{ list.currency }}）
+            🌍 出差国家：{{ COUNTRIES[list.country].flag }} {{ COUNTRIES[list.country].name }}（{{ isMulti ? '多币种' : list.currency }}）
           </div>
-          <div v-else>💱 币种：{{ list.currency }}</div>
+          <div v-else>💱 币种：{{ isMulti ? '多币种' : list.currency }}</div>
+          <div>🏷️ 报销类型：{{ bizLabel }}</div>
+          <div v-if="list.projectNo">🔖 项目或课题号：{{ list.projectNo }}</div>
           <div v-if="list.trips && list.trips.length">🧳 来源行程：{{ list.trips.map(t => t.title).join('、') }}</div>
-          <div>📅 创建日期：{{ fmtTs(list.createdAt) }}　打印日期：{{ fmtTs(list.printedAt) }}</div>
-          <div>🧾 票据张数：{{ list.items.length }}张　汇率：{{ list.rate }}</div>
+          <div>📅 创建日期：{{ fmtTs(list.createdAt) }}</div>
+          <div v-if="!isMulti">🧾 票据张数：{{ list.items.length }}张　汇率：{{ list.rate }}</div>
+          <div v-else>🧾 票据张数：{{ list.items.length }}张　汇率：按每张票据当天汇率折算</div>
           <div v-if="list.pushStatus === 'pushed'" style="color:var(--primary)">
             📤 BIP 报销单：{{ list.bipReportNo }}（{{ list.bipState === 'saved' ? '保存' : list.bipState || '已推送' }}）
           </div>
@@ -233,15 +253,27 @@ async function removeList() {
               <td>{{ i + 1 }}</td>
               <td class="tnum">{{ (it.date || '').slice(5) }}</td>
               <td style="max-width:96px;overflow:hidden;text-overflow:ellipsis" :title="it.desc">{{ it.desc }}</td>
-              <td class="tnum">{{ fmtForeign(it.totalPrice, list.country) }}</td>
+              <td class="tnum">{{ itemMoney(it) }}</td>
               <td class="tnum" style="font-size:10px">{{ it.num }}</td>
               <td class="tnum">{{ it.rate }}</td>
               <td class="tnum">{{ fmtRmb(it.rmb) }}</td>
-              <td style="font-size:10px;color:var(--text-secondary)">{{ it.remark }}</td>
+              <td style="font-size:10px;color:var(--text-secondary)">
+                <div v-if="it.remark">{{ it.remark }}</div>
+                <div v-for="line in itemExtra(it)" :key="line">{{ line }}</div>
+                <span v-if="!it.remark && !itemExtra(it).length">—</span>
+              </td>
             </tr>
             <tr class="total-row">
               <td colspan="3">合计</td>
-              <td class="tnum">{{ fmtForeign(foreignTotal, list.country) }}</td>
+              <td class="tnum">
+                <!-- 多币种没有统一的外币合计，按币种分行小计 -->
+                <template v-if="isMulti">
+                  <div v-for="c in list.currencyTotals" :key="c.currency" style="font-size:10px">
+                    {{ fmtMoney(c.total, c.currency) }}
+                  </div>
+                </template>
+                <template v-else>{{ fmtForeign(foreignTotal, list.country) }}</template>
+              </td>
               <td></td><td></td>
               <td class="tnum">{{ fmtRmb(rmbTotal) }}</td>
               <td></td>
@@ -262,7 +294,7 @@ async function removeList() {
         </div>
       </div>
 
-      <div class="upload-actions no-print">
+      <div class="upload-actions">
         <button v-if="list.status === 'draft'" class="btn btn-primary" @click="submitReview()">📤 提交审核</button>
         <button v-if="list.status === 'pending_review'" class="btn btn-outline" @click="recallReview()">↩️ 收回修改</button>
         <!-- 审核通过且未推送（含上次失败）→ 推送 BIP -->
@@ -276,26 +308,25 @@ async function removeList() {
           class="btn btn-outline" :disabled="withdrawing" @click="withdrawBip()"
         >{{ withdrawing ? '收回中…' : '↩️ 收回 BIP' }}</button>
         <button v-if="['draft', 'rejected'].includes(list.status)" class="btn btn-outline" @click="removeList()">🗑️ 删除清单</button>
-        <button class="btn btn-outline" @click="confirmPrint()">🖨️ 打印清单</button>
         <button class="btn btn-outline" :disabled="exporting" @click="exportDetail()">
           {{ exporting ? '导出中…' : '⬇️ 导出明细' }}
         </button>
       </div>
 
-      <div v-if="list.status === 'approved' && list.pushStatus === 'not_pushed'" class="card no-print text-center text-secondary" style="padding:10px">
+      <div v-if="list.status === 'approved' && list.pushStatus === 'not_pushed'" class="card text-center text-secondary" style="padding:10px">
         💡 审核通过：可推送 BIP 生成账单与报销单，推送后票据锁定为已使用
       </div>
-      <div v-else-if="list.pushStatus === 'pushed'" class="card no-print text-center text-secondary" style="padding:10px">
+      <div v-else-if="list.pushStatus === 'pushed'" class="card text-center text-secondary" style="padding:10px">
         💡 已推送 BIP：如需修改，先「收回 BIP」删除单据，再编辑重推
       </div>
 
-      <div v-if="list.status === 'draft'" class="card no-print text-center text-secondary" style="padding:10px">
+      <div v-if="list.status === 'draft'" class="card text-center text-secondary" style="padding:10px">
         💡 保存状态：票据已被本清单占用，但状态不变；删除清单即可释放
       </div>
-      <div v-else-if="list.status === 'pending_review'" class="card no-print text-center text-secondary" style="padding:10px">
+      <div v-else-if="list.status === 'pending_review'" class="card text-center text-secondary" style="padding:10px">
         💡 待审核：财务审核通过后票据才会锁定为已使用
       </div>
-      <div v-else-if="list.status === 'rejected'" class="card no-print text-center text-secondary" style="padding:10px">
+      <div v-else-if="list.status === 'rejected'" class="card text-center text-secondary" style="padding:10px">
         💡 已驳回：按驳回原因修改后可重新提交审核
       </div>
     </div>

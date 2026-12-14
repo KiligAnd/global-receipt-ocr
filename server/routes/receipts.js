@@ -7,7 +7,7 @@ import { unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { db, insertWithNum, UPLOAD_DIR } from '../db.js'
 import { SEGMENT_LIMIT, BATCH_LIMIT, parseDataUrl, saveImage } from '../ocr-core.js'
-import { toMinor } from '../money.js'
+import { toMinor, toRateInt, toRmbMinor } from '../money.js'
 import { mapReceipt, mapReceipts } from '../mapper.js'
 import { recognizeOne, replaceReceiptDetails } from '../recognize.js'
 import { enqueue } from '../queue.js'
@@ -16,10 +16,11 @@ import { assertTransition } from '../state.js'
 import { resolveActor, writeAudit, auditFieldChanges } from '../audit.js'
 import { currencyOfCountry } from '../migrate.js'
 import { COUNTRIES } from '../../src/config/countries.js'
+import { isConsumptionType, toTypeName, categoryOf, bizTypeOf } from '../consumption-types.js'
+import { normalizeParticipants } from '../participants.js'
+import { fetchExchangeRate } from '../exchange-rate.js'
 
 const router = express.Router()
-
-const EXPENSE_TYPES = ['lodging', 'meal', 'transport', 'material', 'communication', 'living', 'other']
 
 const now = () => Date.now()
 
@@ -88,8 +89,10 @@ router.get('/', (req, res) => {
   if (types) {
     const list = String(types).split(',').map((t) => t.trim()).filter(Boolean)
     if (list.length) {
-      conditions.push(`r.expense_type IN (${list.map(() => '?').join(',')})`)
-      args.push(...list)
+      // 前端传的是中文名；老数据存的是小写类别，一并带上避免历史票据被过滤掉
+      const values = [...new Set(list.flatMap((t) => [t, categoryOf(t)]))]
+      conditions.push(`r.expense_type IN (${values.map(() => '?').join(',')})`)
+      args.push(...values)
     }
   }
   if (keyword) {
@@ -134,8 +137,9 @@ router.post('/stage', (req, res) => {
   // 新接口不要求先选国家与消费类型：没选就先用占位值入库，识别后由票面覆盖
   // 是否真的选过要单独记下来（'' 表示业务员没选），确认页据此决定要不要提示差异
   const countryCode = String(country || 'CN').toUpperCase()
-  const selectedType = EXPENSE_TYPES.includes(type) ? type : ''
-  const expenseType = selectedType || 'other'
+  // 业务员选的是 BIP 消费类型中文名；没选就记空串，用“其他”占位等识别结果覆盖
+  const selectedType = isConsumptionType(type) ? toTypeName(type) : ''
+  const expenseType = selectedType || toTypeName('other') || '其他'
 
   // PDF 只能单独识别（多页按同一张票据处理），不允许和拍照分段混在一起
   const hasPdf = images.some((img) => /^data:application\/pdf/i.test(String(img)))
@@ -203,7 +207,8 @@ router.post('/:id/retry', (req, res) => {
 
 // ===== 确认（含查重与留痕）=====
 // 单张与批量共用；返回 { ok, receipt } 或抛错
-function confirmOne(id, payload, actor) {
+// 异步：外币要调产品接口取汇率，汇率只由服务端决定，不接受前端传值
+async function confirmOne(id, payload, actor) {
   const row = getRow(id)
   if (!row) {
     const err = new Error('票据不存在')
@@ -211,6 +216,13 @@ function confirmOne(id, payload, actor) {
     throw err
   }
   assertTransition('receipt', row.status, 'confirmed')
+
+  // 已确认票据允许再修改，但已加入费用清单的要先移出，避免清单金额与票据不一致
+  if (!payload.asIs && row.status === 'confirmed' && row.list_id) {
+    const err = new Error('票据已加入费用清单，请先在清单中移出后再修改')
+    err.status = 409
+    throw err
+  }
 
   // asIs：批量确认场景，直接确认库里的值；否则取前端表单
   const asIs = payload.asIs === true
@@ -254,17 +266,48 @@ function confirmOne(id, payload, actor) {
         : row.country)
   const targetType = asIs
     ? row.expense_type
-    : (EXPENSE_TYPES.includes(payload.expenseType) ? payload.expenseType : row.expense_type)
+    : (isConsumptionType(payload.expenseType) ? toTypeName(payload.expenseType) : row.expense_type)
+
+  // 报销类型：能由消费类型映射就直接定；「其他」这类映射不明确时以业务员手选值为准
+  const targetBiz = asIs
+    ? (row.biz_type || bizTypeOf(row.expense_type))
+    : (payload.bizType === 'PRIVATE' || payload.bizType === 'TRAVEL'
+        ? payload.bizType
+        : bizTypeOf(targetType))
+
+  // 汇率：服务端统一取（接口优先、台账兜底），业务员不能改
+  const rateInfo = await fetchExchangeRate(targetCurrency, billDate)
+  if (!rateInfo?.rate && !asIs) {
+    const err = new Error('汇率获取失败，暂不能确认，请稍后重试')
+    err.status = 502
+    throw err
+  }
+  // 批量确认取不到汇率时保留库内值，交给建清单时的台账兜底
+  const rateInt = rateInfo?.rate ? toRateInt(rateInfo.rate) : row.rate_int
+  const rateDate = rateInfo?.rateDate || row.rate_date
+  const rateSource = rateInfo?.source || row.rate_source
+  // 人民币总价：按确认时的汇率一次算好，建清单/导出直接引用这份快照
+  const rmbMinor = rateInt ? toRmbMinor(totalMinor, rateInt, targetCurrency) : row.rmb_amount
 
   // 用途/备注由业务员填写，允许为空
   const purpose = asIs ? row.purpose : (String(payload.purpose || '').trim() || null)
   const remark = asIs ? row.remark : (String(payload.remark || '').trim() || null)
+  // 主要人员与项目或课题号由业务员手工填写，人数按名单去重自动算
+  const people = asIs
+    ? { text: row.participants, count: row.participant_count }
+    : normalizeParticipants(payload.participants)
+  const projectNo = asIs ? row.project_no : (String(payload.projectNo || '').trim() || null)
 
   const next = asIs
     ? {
         country: row.country,
         currency: row.currency,
         expense_type: row.expense_type,
+        biz_type: targetBiz,
+        rate_int: rateInt,
+        rate_date: rateDate,
+        rate_source: rateSource,
+        rmb_amount: rmbMinor,
         bill_date: row.bill_date,
         merchant: row.merchant,
         description: row.description,
@@ -276,6 +319,9 @@ function confirmOne(id, payload, actor) {
         details: row.details,
         purpose: row.purpose,
         remark: row.remark,
+        participants: row.participants,
+        participant_count: row.participant_count,
+        project_no: row.project_no,
         confidence_doc: row.confidence_doc,
         confidence_score: row.confidence_score,
         review_status: row.review_status,
@@ -285,6 +331,11 @@ function confirmOne(id, payload, actor) {
         country: targetCountry,
         currency: targetCurrency,
         expense_type: targetType,
+        biz_type: targetBiz,
+        rate_int: rateInt,
+        rate_date: rateDate,
+        rate_source: rateSource,
+        rmb_amount: rmbMinor,
         bill_date: billDate,
         merchant: payload.merchantName ? String(payload.merchantName) : null,
         description,
@@ -296,6 +347,9 @@ function confirmOne(id, payload, actor) {
         details: Array.isArray(payload.details) && payload.details.length ? JSON.stringify(payload.details) : null,
         purpose,
         remark,
+        participants: people.text,
+        participant_count: people.count,
+        project_no: projectNo,
         confidence_doc: payload.confidenceLevel || row.confidence_doc,
         confidence_score: payload.confidenceScore == null ? row.confidence_score : Number(payload.confidenceScore),
         review_status: payload.reviewStatus || row.review_status,
@@ -330,18 +384,20 @@ function confirmOne(id, payload, actor) {
   db.transaction(() => {
     db.prepare(`
       UPDATE receipts SET
-        status = 'confirmed', country = ?, currency = ?, expense_type = ?,
+        status = 'confirmed', country = ?, currency = ?, expense_type = ?, biz_type = ?,
+        rate_int = ?, rate_date = ?, rate_source = ?, rmb_amount = ?,
         bill_date = ?, merchant = ?, description = ?,
         unit_price = ?, quantity = ?, total_amount = ?, tax_amount = ?, invoice_no = ?, details = ?,
-        purpose = ?, remark = ?,
+        purpose = ?, remark = ?, participants = ?, participant_count = ?, project_no = ?,
         confidence_doc = ?, confidence_score = ?, review_status = ?, warnings = ?,
         confirmed_at = ?, updated_at = ?
       WHERE id = ?
     `).run(
-      next.country, next.currency, next.expense_type,
+      next.country, next.currency, next.expense_type, next.biz_type,
+      next.rate_int, next.rate_date, next.rate_source, next.rmb_amount,
       next.bill_date, next.merchant, next.description,
       next.unit_price, next.quantity, next.total_amount, next.tax_amount, next.invoice_no, next.details,
-      next.purpose, next.remark,
+      next.purpose, next.remark, next.participants, next.participant_count, next.project_no,
       next.confidence_doc, next.confidence_score, next.review_status, next.warnings,
       now(), now(), row.id,
     )
@@ -357,7 +413,7 @@ function confirmOne(id, payload, actor) {
       entity: 'receipt',
       entityId: row.id,
       entityNum: row.num,
-      action: 'confirm',
+      action: row.status === 'confirmed' ? 'update' : 'confirm',
       before: {
         bill_date: row.bill_date,
         merchant: row.merchant,
@@ -385,10 +441,10 @@ function confirmOne(id, payload, actor) {
   return mapReceipt(getRowWithList(row.id))
 }
 
-router.put('/:id/confirm', (req, res) => {
+router.put('/:id/confirm', async (req, res) => {
   const actor = resolveActor(db, req)
   try {
-    const receipt = confirmOne(req.params.id, req.body || {}, actor)
+    const receipt = await confirmOne(req.params.id, req.body || {}, actor)
     res.json({ success: true, data: receipt })
   } catch (e) {
     const body = { success: false, error: e.message || '确认失败' }
@@ -399,7 +455,7 @@ router.put('/:id/confirm', (req, res) => {
 })
 
 // 批量确认：逐张独立事务，一张失败不影响其余（BR-117）
-router.post('/batch-confirm', (req, res) => {
+router.post('/batch-confirm', async (req, res) => {
   const { ids } = req.body || {}
   if (!Array.isArray(ids) || !ids.length) {
     return res.status(400).json({ success: false, error: '未选择票据' })
@@ -410,7 +466,7 @@ router.post('/batch-confirm', (req, res) => {
   for (const id of ids) {
     try {
       // 批量确认按库内已有值确认，不接受逐张表单字段
-      ok.push(confirmOne(id, { asIs: true, force: req.body?.force, note: req.body?.note }, actor))
+      ok.push(await confirmOne(id, { asIs: true, force: req.body?.force, note: req.body?.note }, actor))
     } catch (e) {
       const row = getRow(id)
       failed.push({ id, num: row?.num || id, reason: e.message || '确认失败' })
@@ -425,10 +481,11 @@ router.post('/batch-expense-type', (req, res) => {
   if (!Array.isArray(ids) || !ids.length) {
     return res.status(400).json({ success: false, error: '未选择票据' })
   }
-  const valid = ['lodging', 'meal', 'transport', 'material', 'communication', 'living', 'other']
-  if (!valid.includes(expenseType)) {
+  if (!isConsumptionType(expenseType)) {
     return res.status(400).json({ success: false, error: '消费类型无效' })
   }
+  // 统一写成 BIP 中文名（前端传类别时也转换成名称）
+  const targetType = toTypeName(expenseType)
   const actor = resolveActor(db, req)
   let updated = 0
   const skipped = []
@@ -442,7 +499,7 @@ router.post('/batch-expense-type', (req, res) => {
     }
     db.transaction(() => {
       db.prepare('UPDATE receipts SET expense_type = ?, updated_at = ? WHERE id = ?')
-        .run(expenseType, now(), id)
+        .run(targetType, now(), id)
       writeAudit(db, {
         actorId: actor.id,
         entity: 'receipt',
@@ -451,7 +508,7 @@ router.post('/batch-expense-type', (req, res) => {
         action: 'update',
         field: 'expense_type',
         before: row.expense_type,
-        after: expenseType,
+        after: targetType,
         source: 'manual_edit',
       })
     })()

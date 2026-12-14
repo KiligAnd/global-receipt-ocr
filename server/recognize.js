@@ -8,9 +8,7 @@ import { callOcr, loadImage, mockOcr, MOCK_ENABLED } from './ocr-core.js'
 import { toMinor } from './money.js'
 import { mapReceipt } from './mapper.js'
 import { COUNTRIES } from '../src/config/countries.js'
-
-// 识别服务可能给出的消费类型（小写词表，与库内取值一致）
-const EXPENSE_TYPES = ['lodging', 'meal', 'transport', 'material', 'communication', 'living', 'other']
+import { isConsumptionType, isModelCategory, categoryOf, nameOfCategory } from './consumption-types.js'
 
 // 失败重试的退避间隔（毫秒）：5s / 15s / 30s
 const RETRY_DELAYS = [5000, 15000, 30000]
@@ -95,11 +93,16 @@ function resolveCountry(candidate, fallback) {
   return COUNTRIES[code] ? code : fallback
 }
 
-// 消费类型只认小写词表，其它值一律退回暂存值
+// 消费类型落库统一为 BIP 中文名：
+// 1) 暂存时业务员选过，且选择所属类别与识别类别一致 → 尊重业务员的选择
+// 2) 否则取该识别类别下的第一个消费类型名称
+// 3) 识别没给类别 → 保留暂存值
 function resolveExpenseType(candidate, fallback) {
   if (!candidate) return fallback
-  const key = String(candidate).toLowerCase()
-  return EXPENSE_TYPES.includes(key) ? key : fallback
+  const category = String(candidate).toLowerCase()
+  if (!isModelCategory(category)) return fallback
+  if (fallback && isConsumptionType(fallback) && categoryOf(fallback) === category) return fallback
+  return nameOfCategory(category) || fallback
 }
 
 function normalizeDate(value) {
@@ -298,8 +301,9 @@ export async function recognizeOne(receiptId, options = {}) {
   try {
     const files = images.map((img) => loadImage(`/uploads/${img.file_name}`))
     // 新接口单文件、不传国家与消费类型；多段拼接走老接口（由 callOcr 内部判定）
+    // 老接口的 feeType 只认模型类别，这里把中文名换回类别
     ocr = await callOcr(files, {
-      type: row.expense_type,
+      type: categoryOf(row.expense_type),
       country: row.country,
       currency: row.currency,
       token: options.token,
@@ -338,7 +342,7 @@ export async function recognizeOne(receiptId, options = {}) {
       err.status = 502
       throw err
     }
-    ocr = mockOcr(row.country, row.expense_type)
+    ocr = mockOcr(row.country, categoryOf(row.expense_type))
   }
 
   // 成功：先写主票据，再按需要拆分

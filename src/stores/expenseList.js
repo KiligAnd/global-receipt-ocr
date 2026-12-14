@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { api } from '@/services/api'
 import { useReceiptStore } from './receipt'
 
-// 费用清单store：打印=服务端事务级联锁定票据，完成后刷新票据缓存
+// 费用清单store：清单列表只拉汇总，创建后回写本地缓存
 export const useExpenseListStore = defineStore('expenseList', {
   state: () => ({
     lists: [],
@@ -18,14 +18,6 @@ export const useExpenseListStore = defineStore('expenseList', {
     async createList(payload) {
       const list = await api.createList(payload)
       this.lists.unshift(list)
-      return list
-    },
-    async printList(id) {
-      const list = await api.printList(id)
-      const i = this.lists.findIndex((l) => l.id === id)
-      if (i >= 0) this.lists[i] = list
-      // 级联锁定后刷新票据状态（已使用置灰）
-      await useReceiptStore().fetchReceipts(true)
       return list
     },
     // 演示重置：服务端清库重播，前端双store强制刷新

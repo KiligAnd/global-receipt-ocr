@@ -4,21 +4,18 @@
 
 import { randomUUID } from 'node:crypto'
 import { db } from './db.js'
-import { fromMinor, fromRateInt, rmbFromMinor } from './money.js'
+import { fromMinor, fromRateInt, rmbFromMinor, toRateInt } from './money.js'
 import { currencyOfCountry } from './migrate.js'
+import { peekExchangeRate } from './exchange-rate.js'
+import { categoryOf, typeValuesOfCategory } from './consumption-types.js'
 
 const RATE_DEVIATION = 0.03 // 汇率偏离阈值 3%
 const OUTLIER_RATIO = 0.5 // 金额离群：偏离均值 50%
 const LOW_CONFIDENCE = 70
 
-// 参考汇率：优先用清单上记录的参考值，缺失时取该币种最新一条
+// 参考汇率：只用清单上记录的参考值（本地台账已下线，不再查 rates 表）
 function referenceRate(list) {
-  if (list.rate_ref_int) return list.rate_ref_int
-  const row = db.prepare(`
-    SELECT rate_int FROM rates WHERE currency = ?
-    ORDER BY effective_date DESC LIMIT 1
-  `).get(list.currency)
-  return row?.rate_int || null
+  return list.rate_ref_int || null
 }
 
 // 费用标准：取当前生效的一条
@@ -34,15 +31,17 @@ function standardOf(country, expenseType) {
 }
 
 // 同商户近 12 个月同类消费均值
+// 库里 expense_type 可能是中文名（新）也可能是小写类别（老），按类别把两种写法都带上
 function merchantAverage(receipt) {
   if (!receipt.merchant) return null
+  const values = typeValuesOfCategory(categoryOf(receipt.expense_type))
   const row = db.prepare(`
     SELECT AVG(total_amount) AS avg_amount, COUNT(*) AS cnt
     FROM receipts
-    WHERE merchant = ? AND expense_type = ? AND currency = ?
+    WHERE merchant = ? AND expense_type IN (${values.map(() => '?').join(',')}) AND currency = ?
       AND deleted_at IS NULL AND id != ?
       AND bill_date >= date('now', '-12 months')
-  `).get(receipt.merchant, receipt.expense_type, receipt.currency, receipt.id)
+  `).get(receipt.merchant, ...values, receipt.currency, receipt.id)
   if (!row || !row.cnt || row.cnt < 2) return null
   return row.avg_amount
 }
@@ -94,8 +93,8 @@ export function generateOpinions(list, round = 1) {
       }))
     }
 
-    // 2) 金额超标：按国家 × 消费类型的费用标准
-    const standard = standardOf(receipt.country, receipt.expense_type)
+    // 2) 金额超标：按国家 × 消费类型的费用标准（标准表按模型类别维护）
+    const standard = standardOf(receipt.country, categoryOf(receipt.expense_type))
     if (standard) {
       const limit = standard.period === 'per_day' ? standard.limit_amount : standard.limit_amount
       if (receipt.total_amount > limit) {
@@ -182,17 +181,42 @@ export function generateOpinions(list, round = 1) {
   }
 
   // 7) 汇率偏离：与参考汇率相差超过 3%
-  const ref = referenceRate(list)
-  if (ref && list.rate_int) {
-    const diff = Math.abs(list.rate_int - ref) / ref
-    if (diff > RATE_DEVIATION) {
+  // 多币种差旅清单没有清单级汇率，逐票按各自币种比对
+  if (list.currency === 'MULTI') {
+    const seen = new Set()
+    for (const item of items) {
+      if (!item.rate_int) continue
+      // 参考值用接口同日汇率缓存（与票据上的汇率同源），没有缓存就跳过，避免台账与接口口径打架
+      const cachedRate = peekExchangeRate(item.currency, item.rate_date || item.bill_date)
+      const itemRef = cachedRate ? toRateInt(cachedRate) : null
+      if (!itemRef) continue
+      const diff = Math.abs(item.rate_int - itemRef) / itemRef
+      if (diff <= RATE_DEVIATION) continue
+      const key = `${item.receipt_id}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      const receiptRow = db.prepare('SELECT num FROM receipts WHERE id = ?').get(item.receipt_id)
       opinions.push(opinion({
         listId: list.id, round, type: 'rate_deviation', level: 'warn',
-        title: '清单汇率偏离参考汇率',
-        detail: `清单汇率 ${fromRateInt(list.rate_int)}，参考汇率 ${fromRateInt(ref)}，偏离 ${(diff * 100).toFixed(1)}%`,
-        evidence: { rate: list.rate_int, reference: ref, ratio: Number(diff.toFixed(4)) },
+        title: '票据汇率偏离参考汇率',
+        detail: `票据 ${receiptRow?.num || ''} 汇率 ${fromRateInt(item.rate_int)}，参考汇率 ${fromRateInt(itemRef)}，偏离 ${(diff * 100).toFixed(1)}%`,
+        evidence: { rate: item.rate_int, reference: itemRef, ratio: Number(diff.toFixed(4)) },
         field: 'rate_int',
       }))
+    }
+  } else {
+    const ref = referenceRate(list)
+    if (ref && list.rate_int) {
+      const diff = Math.abs(list.rate_int - ref) / ref
+      if (diff > RATE_DEVIATION) {
+        opinions.push(opinion({
+          listId: list.id, round, type: 'rate_deviation', level: 'warn',
+          title: '清单汇率偏离参考汇率',
+          detail: `清单汇率 ${fromRateInt(list.rate_int)}，参考汇率 ${fromRateInt(ref)}，偏离 ${(diff * 100).toFixed(1)}%`,
+          evidence: { rate: list.rate_int, reference: ref, ratio: Number(diff.toFixed(4)) },
+          field: 'rate_int',
+        }))
+      }
     }
   }
 
@@ -239,19 +263,7 @@ export function buildChecks(list) {
     blocking.push({ type: 'sum_mismatch', field: 'total_rmb', message: '清单合计与明细合计不等' })
   }
 
-  // 汇率有效期：参考汇率超过 7 天提示
-  const ref = referenceRate(list)
-  if (ref) {
-    const latest = db.prepare(`
-      SELECT effective_date FROM rates WHERE currency = ? ORDER BY effective_date DESC LIMIT 1
-    `).get(list.currency)
-    if (latest?.effective_date) {
-      const days = (Date.now() - new Date(latest.effective_date).getTime()) / 86400000
-      if (days > 7) {
-        warnings.push({ type: 'stale_rate', field: 'rate_int', message: `参考汇率已 ${Math.round(days)} 天未更新` })
-      }
-    }
-  }
+  // 汇率有效期校验已随本地台账下线移除：现在汇率来自产品接口，且带汇率日期
 
   return { blocking, warnings }
 }

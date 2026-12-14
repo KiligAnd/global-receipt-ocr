@@ -228,6 +228,12 @@ body {
   color: var(--text-secondary);
   margin-bottom: 4px;
 }
+/* 必填星号：全站统一标红，避免各页面各写一套颜色 */
+.req-star {
+  color: var(--danger);
+  font-weight: 600;
+  margin-left: 2px;
+}
 .form-input {
   width: 100%;
   padding: 9px 12px;
@@ -871,29 +877,6 @@ body {
 }
 .van-tabbar .tab-ico {
   font-size: 20px;
-}
-
-/* ===== 打印 ===== */
-@media print {
-  .no-print,
-  .van-tabbar,
-  .btn-float {
-    display: none !important;
-  }
-  body {
-    background: #fff;
-    padding: 0;
-  }
-  #app {
-    max-width: 100%;
-  }
-  .page-body {
-    gap: 8px;
-  }
-  .card {
-    box-shadow: none;
-    border: 1px solid #ddd;
-  }
 }
 
 /* ===== 辅助 ===== */

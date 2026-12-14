@@ -1,4 +1,4 @@
-// 费用清单接口：创建、查询、提交审核、收回、打印、导出
+// 费用清单接口：创建、查询、提交审核、收回、导出
 // 关键口径：
 //   1) 一张清单只含一个币种，币种以清单为准
 //   2) 入单即“软占用”：写 receipts.list_id，票据状态不变，避免草稿卡死票据
@@ -12,7 +12,8 @@ import { mapList } from '../mapper.js'
 import { assertTransition } from '../state.js'
 import { resolveActor, writeAudit } from '../audit.js'
 import { currencyOfCountry } from '../migrate.js'
-import { latestRateInt } from '../rates.js'
+import { bizTypeOf } from '../consumption-types.js'
+import { normalizeParticipants } from '../participants.js'
 import { generateOpinions, saveOpinions, buildChecks } from '../review-engine.js'
 import { writeExportFile } from '../export.js'
 import { pushListToBip, withdrawListFromBip } from '../push-service.js'
@@ -25,6 +26,12 @@ function getListRow(id) {
   return db.prepare('SELECT * FROM expense_lists WHERE id = ? AND deleted_at IS NULL').get(id)
 }
 
+// 多币种清单没有统一的外币合计，统一置 0（页面改看按币种小计）
+function foreignTotalOf(listId, value) {
+  const list = db.prepare('SELECT currency FROM expense_lists WHERE id = ?').get(listId)
+  return list?.currency === 'MULTI' ? 0 : value
+}
+
 // 重算清单合计：只认明细表，避免调用方漏算
 function recomputeTotals(listId) {
   const row = db.prepare(`
@@ -32,7 +39,7 @@ function recomputeTotals(listId) {
     FROM expense_items WHERE list_id = ?
   `).get(listId)
   db.prepare('UPDATE expense_lists SET total_foreign = ?, total_rmb = ?, updated_at = ? WHERE id = ?')
-    .run(row.foreign_total, row.rmb_total, now(), listId)
+    .run(foreignTotalOf(listId, row.foreign_total), row.rmb_total, now(), listId)
 }
 
 // 列表统计：一次查全量，再按清单分发，避免每条清单都单独查审核意见
@@ -74,28 +81,37 @@ router.get('/:id', (req, res) => {
   res.json({ success: true, data: mapList(row) })
 })
 
+
 // ===== 创建清单 =====
 router.post('/', (req, res) => {
-  const { title, country, currency: bodyCurrency, tripIds, items, rate: bodyRate, rateSource } = req.body || {}
+  const {
+    title, country, currency: bodyCurrency, tripIds, items, rate: bodyRate, rateSource,
+    bizType: bodyBizType, projectNo,
+  } = req.body || {}
   if (!String(title || '').trim()) return res.status(400).json({ success: false, error: '清单标题不能为空' })
   if (!Array.isArray(items) || !items.length) return res.status(400).json({ success: false, error: '清单明细为空' })
 
+  // 报销类型决定可入单的消费类型：差旅费 TRAVEL / 报账单-对私 PRIVATE
+  const bizType = bodyBizType === 'PRIVATE' ? 'PRIVATE' : 'TRAVEL'
+  const listProjectNo = String(projectNo || '').trim() || null
+
   const actor = resolveActor(db, req)
-  const currency = String(bodyCurrency || currencyOfCountry(country)).toUpperCase()
+  // 差旅清单支持多币种：清单本身不绑定币种与汇率，用 MULTI 占位
+  const isTravel = bizType === 'TRAVEL'
+  const currency = isTravel ? 'MULTI' : String(bodyCurrency || currencyOfCountry(country)).toUpperCase()
   const currencyRow = db.prepare('SELECT 1 FROM currencies WHERE code = ?').get(currency)
   if (!currencyRow) return res.status(400).json({ success: false, error: '币种无效' })
 
-  // 汇率：前端传入优先，其次取台账，最后兜底 1
+  // 材料清单沿用清单级汇率；差旅清单没有统一汇率，汇率落在每张票据上
+  // 本地台账已下线：清单汇率只来自前端带入或票据确认时存下的值
   const rateFromBody = bodyRate ?? items[0]?.rate
-  const rateRef = latestRateInt(currency)
-  let rateInt = toRateInt(rateFromBody)
-  let rateSourceValue = rateSource || 'manual'
-  if (!rateInt) {
-    rateInt = rateRef?.rate_int || toRateInt(1)
-    rateSourceValue = 'reference'
+  const rateSourceValue = rateSource || 'manual'
+  const rateInt = isTravel ? 0 : toRateInt(rateFromBody)
+  if (!isTravel && !rateInt) {
+    return res.status(400).json({ success: false, error: '清单汇率缺失，请确认票据汇率后重试' })
   }
 
-  // 逐张校验：必须已确认、未被其它清单占用、币种一致
+  // 逐张校验：必须已确认、未被其它清单占用、币种一致（仅材料清单）、消费类型归属一致
   const getReceipt = db.prepare('SELECT * FROM receipts WHERE id = ? AND deleted_at IS NULL')
   const snapshots = []
   for (const it of items) {
@@ -107,11 +123,26 @@ router.post('/', (req, res) => {
     if (r.list_id) {
       return res.status(409).json({ success: false, error: `票据 ${r.num} 已被其他清单占用` })
     }
-    if (r.currency !== currency) {
+    // 报销类型必须一致：差旅费清单只收差旅类票据，材料费清单只收对私类票据
+    // 票据上已有手工选定的报销类型时以它为准（消费类型为“其他”的场景）
+    const receiptBiz = r.biz_type || bizTypeOf(r.expense_type)
+    if (receiptBiz !== bizType) {
+      const receiptBizName = receiptBiz === 'PRIVATE' ? '材料费' : '差旅费'
+      return res.status(409).json({
+        success: false,
+        error: `票据 ${r.num} 的消费类型「${r.expense_type}」属于${receiptBizName}，不能加入本清单`,
+      })
+    }
+    // 材料费清单保持单币种；差旅费清单允许各票不同币种
+    if (!isTravel && r.currency !== currency) {
       return res.status(409).json({ success: false, error: `票据 ${r.num} 币种为 ${r.currency}，与清单币种 ${currency} 不一致` })
     }
     if (r.total_amount == null) {
       return res.status(409).json({ success: false, error: `票据 ${r.num} 缺少金额` })
+    }
+    // 差旅逐票用票据确认时的汇率，没有汇率的票据不能入单（本地台账已下线）
+    if (isTravel && !r.rate_int) {
+      return res.status(409).json({ success: false, error: `票据 ${r.num} 缺少汇率，请先重新确认票据` })
     }
     snapshots.push({ receipt: r, remark: String(it.remark || '') })
   }
@@ -133,12 +164,12 @@ router.post('/', (req, res) => {
       listId = randomUUID()
       const listRow = insertWithNum('EL', 'expense_lists', (num) => {
         db.prepare(`
-          INSERT INTO expense_lists (id, num, owner_id, title, country, currency, rate_int, rate_source,
-            rate_date, rate_ref_int, status, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)
+          INSERT INTO expense_lists (id, num, owner_id, title, biz_type, project_no, country, currency,
+            rate_int, rate_source, rate_date, rate_ref_int, status, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)
         `).run(
-          listId, num, actor.id, String(title).trim(), country || null, currency,
-          rateInt, rateSourceValue, new Date().toISOString().slice(0, 10), rateRef?.rate_int || null,
+          listId, num, actor.id, String(title).trim(), bizType, listProjectNo, country || null, currency,
+          rateInt, rateSourceValue, new Date().toISOString().slice(0, 10), null,
           now(), now(),
         )
         return db.prepare('SELECT * FROM expense_lists WHERE id = ?').get(listId)
@@ -146,16 +177,27 @@ router.post('/', (req, res) => {
 
       const insItem = db.prepare(`
         INSERT INTO expense_items (id, list_id, receipt_id, seq, bill_date, description,
-          unit_price, quantity, total_amount, currency, rate_int, rmb_amount, remark)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          unit_price, quantity, total_amount, currency, rate_int, rate_date, rmb_amount, remark,
+          participants, participant_count, project_no, biz_type)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
+      const listRateDate = new Date().toISOString().slice(0, 10)
       snapshots.forEach((snap, index) => {
         const r = snap.receipt
-        const rmbMinor = toRmbMinor(r.total_amount, rateInt, currency)
+        // 差旅：直接用票据确认时存下的汇率；材料：用清单级汇率
+        const itemRateInt = isTravel ? r.rate_int : rateInt
+        // 汇率日期跟着汇率一起快照，周末/节假日取的是上一工作日
+        const itemRateDate = isTravel ? (r.rate_date || r.bill_date || null) : listRateDate
+        // 差旅优先用票据确认时算好的人民币总价，缺失才按快照汇率重算
+        const rmbMinor = isTravel && r.rmb_amount != null
+          ? r.rmb_amount
+          : toRmbMinor(r.total_amount, itemRateInt, r.currency)
+        const people = normalizeParticipants(r.participants)
         insItem.run(
           `${listId}-I${index + 1}`, listId, r.id, index + 1,
           r.bill_date, r.description, r.unit_price, r.quantity,
-          r.total_amount, currency, rateInt, rmbMinor, snap.remark,
+          r.total_amount, r.currency, itemRateInt, itemRateDate, rmbMinor, snap.remark,
+          people.text, people.count, r.project_no || listProjectNo, r.biz_type || bizType,
         )
         // 软占用：只写 list_id，不改票据状态
         db.prepare('UPDATE receipts SET list_id = ?, updated_at = ? WHERE id = ?').run(listId, now(), r.id)
@@ -278,19 +320,6 @@ router.post('/:id/recall', (req, res) => {
   res.json({ success: true, data: mapList(getListRow(list.id)) })
 })
 
-// ===== 打印 =====
-// 打印只记录时间，不再锁票；锁票的唯一触发是审核通过
-router.post('/:id/print', (req, res) => {
-  const list = getListRow(req.params.id)
-  if (!list) return res.status(404).json({ success: false, error: '清单不存在' })
-  db.prepare('UPDATE expense_lists SET printed_at = ?, updated_at = ? WHERE id = ?').run(now(), now(), list.id)
-  writeAudit(db, {
-    actorId: resolveActor(db, req).id, entity: 'list', entityId: list.id, entityNum: list.num,
-    action: 'print', source: 'manual_input',
-  })
-  res.json({ success: true, data: mapList(getListRow(list.id)) })
-})
-
 // ===== 推送 BIP：一次推送 = n 张账单 + 1 张报销单，全成功才算成功 =====
 router.post('/:id/push-bip', async (req, res) => {
   try {
@@ -343,37 +372,37 @@ router.get('/:id/bip', (req, res) => {
 })
 
 // ===== 导出 =====
+// 不做版本管理：文件名固定为清单编号，重复导出直接覆盖
+// 任何状态都允许导出（含推送中），导出只读数据，不改清单状态
 router.get('/:id/export', (req, res) => {
   const list = getListRow(req.params.id)
   if (!list) return res.status(404).json({ success: false, error: '清单不存在' })
-  if (list.status === 'pushing') return res.status(409).json({ success: false, error: '推送中不允许导出' })
 
   const mapped = mapList(list)
-  const lastVersion = db.prepare('SELECT MAX(version) AS v FROM exports WHERE list_id = ?').get(list.id).v || 0
-  const version = lastVersion + 1
-  const { fileName, fullPath } = writeExportFile(mapped, version)
+  // 材料费按票内明细逐行导出：明细金额是该票币种的最小单位，人民币按明细汇率折算
+  const details = mapped.bizType === 'PRIVATE'
+    ? db.prepare(`
+        SELECT d.line_no, d.name, d.quantity, d.unit, d.unit_price_minor, d.amount_minor,
+               i.currency, i.rate_int, i.project_no, i.bill_date, r.invoice_no
+        FROM receipt_details d
+        JOIN expense_items i ON i.receipt_id = d.receipt_id AND i.list_id = ?
+        JOIN receipts r ON r.id = d.receipt_id
+        WHERE d.receipt_id IN (SELECT receipt_id FROM expense_items WHERE list_id = ?)
+        ORDER BY i.seq, d.line_no
+      `).all(list.id, list.id)
+    : []
+  const { fileName, fullPath } = writeExportFile(mapped, { details })
 
-  db.transaction(() => {
-    db.prepare(`
-      INSERT INTO exports (id, list_id, version, format, file_name, item_count, total_foreign, total_rmb, exported_by, created_at)
-      VALUES (?, ?, ?, 'xls', ?, ?, ?, ?, ?, ?)
-    `).run(
-      randomUUID(), list.id, version, fileName, mapped.items.length,
-      list.total_foreign, list.total_rmb, resolveActor(db, req).id, now(),
-    )
-    writeAudit(db, {
-      actorId: resolveActor(db, req).id, entity: 'list', entityId: list.id, entityNum: list.num,
-      action: 'export', after: `v${version}`, source: 'system',
-    })
-  })()
+  writeAudit(db, {
+    actorId: resolveActor(db, req).id,
+    entity: 'list',
+    entityId: list.id,
+    entityNum: list.num,
+    action: 'export',
+    source: 'system',
+  })
 
   res.download(fullPath, fileName)
-})
-
-// ===== 导出记录 =====
-router.get('/:id/exports', (req, res) => {
-  const rows = db.prepare('SELECT * FROM exports WHERE list_id = ? ORDER BY version DESC').all(req.params.id)
-  res.json({ success: true, data: rows })
 })
 
 // ===== 删除清单（仅草稿/驳回可删，释放票据占用）=====

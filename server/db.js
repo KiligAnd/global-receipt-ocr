@@ -46,6 +46,7 @@ export function insertWithNum(prefix, table, insertFn) {
 
 export function initDb() {
   const result = migrateIfNeeded(db, { dataDir: DATA_DIR, uploadDir: UPLOAD_DIR })
-  seedIfEmpty(db)
+  // 只有全新库才写演示数据：手工清空过的库重启后不会再自动播种
+  if (result.fresh) seedIfEmpty(db)
   return result
 }

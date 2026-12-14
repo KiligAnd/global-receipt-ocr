@@ -110,7 +110,6 @@ export function resetDemo(db) {
     db.prepare('DELETE FROM review_opinions').run()
     db.prepare('DELETE FROM reviews').run()
     db.prepare('DELETE FROM list_checks').run()
-    db.prepare('DELETE FROM exports').run()
     db.prepare('DELETE FROM audit_log').run()
     db.prepare('DELETE FROM ocr_runs').run()
     db.prepare('DELETE FROM expense_items').run()

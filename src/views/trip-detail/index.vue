@@ -3,16 +3,17 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { showToast, showConfirmDialog } from 'vant'
 import { COUNTRIES } from '@/config/countries'
-import { typeInfo } from '@/config/expenseTypes'
 import { fmtForeign, fmtTs } from '@/utils/format'
 import { api } from '@/services/api'
 import { useReceiptStore } from '@/stores/receipt'
 import { useTripStore } from '@/stores/trip'
+import { useConsumptionTypeStore } from '@/stores/consumptionType'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 
 const route = useRoute()
 const router = useRouter()
 const receiptStore = useReceiptStore()
+const typeStore = useConsumptionTypeStore()
 const tripStore = useTripStore()
 
 const trip = ref(null)
@@ -153,7 +154,7 @@ const dash = (v) => (v == null || v === '' ? '—' : v)
 
 <template>
   <div v-if="trip">
-    <div class="page-header no-print">
+    <div class="page-header">
       <button class="btn btn-sm btn-outline back-btn" type="button" @click="router.back()">← 返回</button>
       <h1>行程详情</h1>
     </div>
@@ -210,7 +211,7 @@ const dash = (v) => (v == null || v === '' ? '—' : v)
             <div class="ri-desc">{{ r.desc }}</div>
             <div class="ri-meta">
               <span class="tnum">{{ r.num }}</span>
-              <span class="badge" :class="'badge-' + typeInfo(r.expenseType).badge">{{ typeInfo(r.expenseType).label }}</span>
+              <span class="badge" :class="'badge-' + typeStore.metaOf(r.expenseType).badge">{{ typeStore.labelOf(r.expenseType) }}</span>
               <span v-if="r.status === 'used'" style="font-size:10px">已报销 {{ r.usedIn }}</span>
             </div>
           </div>
@@ -232,11 +233,11 @@ const dash = (v) => (v == null || v === '' ? '—' : v)
 
       <button
         v-if="trip.status !== 'archived'"
-        class="btn btn-outline no-print" style="width:100%;margin-top:16px" type="button"
+        class="btn btn-outline" style="width:100%;margin-top:16px" type="button"
         @click="archiveTrip"
       >📦 归档行程</button>
       <button
-        class="btn btn-outline no-print" style="width:100%;margin-top:10px;color:#e8463a;border-color:#e8463a"
+        class="btn btn-outline" style="width:100%;margin-top:10px;color:#e8463a;border-color:#e8463a"
         type="button" @click="onDeleteTrip"
       >🗑️ 删除行程（仅空行程）</button>
     </div>

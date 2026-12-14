@@ -58,7 +58,7 @@ async function submit() {
 
 <template>
   <div>
-    <div class="page-header no-print">
+    <div class="page-header">
       <button class="btn btn-sm btn-outline back-btn" type="button" @click="router.back()">← 返回</button>
       <h1>创建行程</h1>
     </div>
@@ -66,7 +66,7 @@ async function submit() {
     <div class="page-body">
       <div class="card fade-up">
         <div class="form-group">
-          <label class="form-label">行程标题 *</label>
+          <label class="form-label">行程标题 <span class="req-star">*</span></label>
           <input v-model="title" class="form-input" placeholder="如：2026年12月印尼出差">
         </div>
         <div class="form-group">

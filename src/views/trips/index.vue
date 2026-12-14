@@ -45,7 +45,7 @@ function removeTrip(t) {
 
 <template>
   <div>
-    <div class="page-header no-print">
+    <div class="page-header">
       <button class="btn btn-sm btn-outline back-btn" type="button" @click="router.back()">← 返回</button>
       <h1>我的行程</h1>
       <button class="btn btn-sm btn-primary" style="position:absolute;right:0;top:50%;transform:translateY(-50%)" type="button" @click="router.push('/trip/new')">+ 新增</button>

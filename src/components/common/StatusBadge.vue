@@ -20,7 +20,6 @@ const MAP = {
   rejected: ['已驳回', 'badge-danger'],
   pushing: ['推送中', 'badge-warning'],
   pushed: ['已推送', 'badge-primary'],
-  printed: ['已打印', 'badge-primary'],
   // 行程
   active: ['进行中', 'badge-primary'],
   grouped: ['已组单', 'badge-warning'],
