@@ -162,6 +162,14 @@ export function nameOfCategory(category) {
   return hit ? hit.name : null
 }
 
+// 按名称或编码找字典里的消费类型
+// 识别接口给的是 BIP 口径名称/编码，落库前先校验一次，防止模型造出字典外的名字
+export function findConsumptionType(value) {
+  const v = String(value || '').trim()
+  if (!v) return null
+  return cache.types.find((t) => t.name === v || t.code === v) || null
+}
+
 // 统一成“名称”：老数据传类别（material）时换成该类别下的名称，已是名称则原样返回
 export function toTypeName(value) {
   const v = String(value || '').trim()

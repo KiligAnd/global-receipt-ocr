@@ -492,7 +492,8 @@ function removeRow() {
   showEditSheet.value = false
 }
 
-// 提交前规整：剥离modified标记、空串转null、数值转Number
+// 提交前规整：空串转null、数值转Number
+// 注意：modified 不能剥掉，要跟着明细一起入库，否则重新打开票据后“已修改”标识会丢失
 function cleanDetails() {
   const num = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v))
   return editableDetails.value.map((d) => {
@@ -511,6 +512,7 @@ function cleanDetails() {
       netAmount,
       taxAmount,
       amount: gross,
+      modified: d.modified === true,
     }
   })
 }
@@ -609,7 +611,8 @@ function applyDraft() {
       taxAmount,
       amount,
       confidence: d.confidence ?? null,
-      modified: false,
+      // 已修改标识跟随明细一起入库，重新打开时继续展示
+      modified: d.modified === true,
     }
   })
 }

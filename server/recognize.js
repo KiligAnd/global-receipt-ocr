@@ -8,7 +8,7 @@ import { callOcr, loadImage, mockOcr, MOCK_ENABLED } from './ocr-core.js'
 import { toMinor } from './money.js'
 import { mapReceipt } from './mapper.js'
 import { COUNTRIES } from '../src/config/countries.js'
-import { isConsumptionType, isModelCategory, categoryOf, nameOfCategory } from './consumption-types.js'
+import { isConsumptionType, isModelCategory, categoryOf, nameOfCategory, findConsumptionType } from './consumption-types.js'
 
 // 失败重试的退避间隔（毫秒）：5s / 15s / 30s
 const RETRY_DELAYS = [5000, 15000, 30000]
@@ -93,16 +93,45 @@ function resolveCountry(candidate, fallback) {
   return COUNTRIES[code] ? code : fallback
 }
 
-// 消费类型落库统一为 BIP 中文名：
-// 1) 暂存时业务员选过，且选择所属类别与识别类别一致 → 尊重业务员的选择
-// 2) 否则取该识别类别下的第一个消费类型名称
-// 3) 识别没给类别 → 保留暂存值
-function resolveExpenseType(candidate, fallback) {
-  if (!candidate) return fallback
-  const category = String(candidate).toLowerCase()
-  if (!isModelCategory(category)) return fallback
-  if (fallback && isConsumptionType(fallback) && categoryOf(fallback) === category) return fallback
-  return nameOfCategory(category) || fallback
+// 识别结果的消费类型候选值，按可信度从高到低排：
+// 票级精确类型（一图多票各票可能不同）→ 顶层精确类型 → 模型大类
+function pickExpenseCandidates(invoice, ocr) {
+  const list = []
+  const pushType = (type) => {
+    const name = String(type?.name || '').trim()
+    const code = String(type?.code || '').trim()
+    if (name) list.push(name)
+    if (code) list.push(code)
+  }
+  pushType(invoice?.consumptionType)
+  pushType(ocr?.consumptionType)
+  if (ocr?.expenseType) list.push(ocr.expenseType)
+  return list
+}
+
+// 消费类型落库统一为 BIP 中文名，按候选值顺序取第一个可用的：
+// 1) 精确类型（接口 consumption_type 的名称/编码），必须在字典里存在才采用，防止模型造词
+// 2) 模型大类（transport 等）：暂存值同类时保留业务员选择，否则取该类别第一个名称
+// 3) 都没有 → 沿用库里已有的值
+function resolveExpenseType(candidates, fallback) {
+  const list = Array.isArray(candidates) ? candidates : [candidates]
+
+  // 第一轮：精确类型优先，这是唯一能区分出租车/停车/高速费的依据
+  for (const value of list) {
+    const exact = findConsumptionType(value)
+    if (exact) return exact.name
+  }
+
+  // 第二轮：只有大类时按字典顺序兜底
+  for (const value of list) {
+    const category = String(value || '').toLowerCase()
+    if (!isModelCategory(category)) continue
+    if (fallback && isConsumptionType(fallback) && categoryOf(fallback) === category) return fallback
+    const name = nameOfCategory(category)
+    if (name) return name
+  }
+
+  return fallback
 }
 
 function normalizeDate(value) {
@@ -138,6 +167,8 @@ export function replaceReceiptDetails(receiptId, details, currency) {
 // 把一张票的识别结果写入票据行
 // 国家/币种/消费类型以识别结果为准，识别为空时回退暂存时业务员选的值
 function writeInvoice(receiptId, invoice, ocr, ctx) {
+  // 逐票算消费类型：一图拆多票时每张票的精确类型可能不同，不能共用主票的结果
+  const expenseType = resolveExpenseType(pickExpenseCandidates(invoice, ocr), ctx.expenseType)
   db.prepare(`
     UPDATE receipts SET
       status = 'pending',
@@ -185,7 +216,7 @@ function writeInvoice(receiptId, invoice, ocr, ctx) {
   `).run(
     ctx.country,
     ctx.currency,
-    ctx.expenseType,
+    expenseType,
     normalizeDate(invoice.date),
     invoice.dateRaw || null,
     invoice.merchantName || null,
@@ -349,7 +380,8 @@ export async function recognizeOne(receiptId, options = {}) {
   const primary = ocr.invoices[0]
   const currency = resolveCurrency(ocr.currency, row.currency)
   const country = resolveCountry(ocr.country, row.country)
-  const expenseType = resolveExpenseType(ocr.expenseType, row.expense_type)
+  // 主票类型：精确类型优先（票级 → 顶层），再退回模型大类
+  const expenseType = resolveExpenseType(pickExpenseCandidates(primary, ocr), row.expense_type)
   const ctx = {
     currency,
     country,

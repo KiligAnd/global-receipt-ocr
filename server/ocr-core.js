@@ -63,6 +63,16 @@ export function loadImage(url) {
 }
 
 // ===== 识别响应 → 内部统一结构（camelCase） =====
+// 精确消费类型（BIP 口径）：接口给 code + name，name 才是业务员看到的类型名
+// 模型只给大类（transport）时无法区分出租车/停车/高速费，必须优先用这里
+function mapConsumptionType(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const code = String(raw.code || '').trim()
+  const name = String(raw.name || '').trim()
+  if (!code && !name) return null
+  return { code: code || null, name: name || null }
+}
+
 // 新接口的 invoices[] 可能有多张（一图多订单），这里按张映射
 // 明细保持后端口径：amount = netAmount + taxAmount，前端只展示不改写
 function mapInvoice(inv = {}) {
@@ -106,6 +116,8 @@ function mapInvoice(inv = {}) {
     details,
     purpose: inv.purpose ?? null,
     remark: inv.remark ?? null,
+    // 票级精确类型：一图多票时每张票可能不同，接口支持时以它为准
+    consumptionType: mapConsumptionType(inv.consumption_type),
   }
 }
 
@@ -125,6 +137,8 @@ export function mapExtract(data) {
     expenseType: data?.expense_type || null,
     expenseTypeLabel: data?.expense_type_label || null,
     expenseTypeConfidence: data?.expense_type_confidence || null,
+    // 顶层精确类型：接口目前按整图给一份，票级没给时用它兜底
+    consumptionType: mapConsumptionType(data?.consumption_type),
     confidenceLevel: level,
     confidenceScore: score,
     reviewStatus: data?.review_status || LEVEL_STATUS[level] || null,
