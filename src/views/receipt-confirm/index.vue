@@ -433,6 +433,13 @@ const editIndex = ref(-1)
 const editRow = reactive({ name: '', quantity: '', unit: '', unitPrice: '', netAmount: '', taxAmount: '', amount: '' })
 let editSnapshot = ''
 
+const editRmbDisplay = computed(() => {
+  const amount = Number(editRow.amount)
+  const rate = currencyCode.value === 'CNY' ? 1 : rateData.value?.rate
+  if (!editRow.amount || !rate || !Number.isFinite(amount) || amount <= 0) return '—'
+  return fmtRmb(Math.round(amount * rate * 100) / 100)
+})
+
 function openEdit(i) {
   if (readonly.value) return
   const d = editableDetails.value[i]
@@ -1016,9 +1023,15 @@ async function confirmReceipt() {
             <input v-model="editRow.taxAmount" type="number" inputmode="decimal" class="form-input tnum" placeholder="0" @input="syncAmount">
           </div>
         </div>
-        <div class="sfield">
-          <label class="slabel">价税合计（金额 + 税额，自动计算）</label>
-          <input v-model="editRow.amount" type="number" inputmode="decimal" class="form-input tnum" placeholder="自动计算">
+        <div class="srow">
+          <div class="sfield">
+            <label class="slabel">价税合计（{{ currencyCode }}）</label>
+            <input v-model="editRow.amount" type="number" inputmode="decimal" class="form-input tnum" placeholder="自动计算">
+          </div>
+          <div class="sfield">
+            <label class="slabel">人民币换算</label>
+            <div class="sheet-rmb tnum">{{ editRmbDisplay }}</div>
+          </div>
         </div>
 
         <div class="sheet-foot">
@@ -1227,6 +1240,17 @@ async function confirmReceipt() {
 .srow { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .sfield { margin-bottom: 12px; }
 .slabel { display: block; font-size: 12px; color: var(--text-secondary); margin-bottom: 5px; }
+.sheet-rmb {
+  display: flex;
+  align-items: center;
+  min-height: 39px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--primary-light, #eef4ff);
+  color: var(--primary);
+  font-size: 14px;
+  font-weight: 600;
+}
 .sheet-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; }
 .mi-del-btn { border: none; background: none; color: var(--danger); font-size: 13px; padding: 10px 4px; cursor: pointer; }
 .sheet-save { flex: 0 0 auto; padding: 10px 24px; }
