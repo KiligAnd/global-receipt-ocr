@@ -17,7 +17,7 @@ const TIMEOUT = Number(process.env.BIP_TIMEOUT || 60000)
 const ALLOW = [
   /^\/api\/health$/,
   /^\/api\/me$/,
-  /^\/api\/meta\/(expense-types|currencies|reimburse-types|countries)$/,
+  /^\/api\/meta\/(expense-types|currencies|reimburse-types|countries|exchange-rate)$/,
   /^\/api\/receipts$/,
   /^\/api\/receipts\/[^/]+$/,
   /^\/api\/receipts\/[^/]+\/confirm$/,
