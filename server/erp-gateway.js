@@ -36,7 +36,7 @@ const ALLOW = [
   /^\/api\/lists\/create$/,
   /^\/api\/lists\/[^/]+$/,
   /^\/api\/lists\/[^/]+\/(update|delete)$/,
-  /^\/api\/lists\/[^/]+\/(push|push-status|ai-check)$/,
+  /^\/api\/lists\/[^/]+\/(push|push-status|ai-check|export)$/,
 ]
 
 let tokenCache = { token: '', expireAt: 0 }
@@ -121,11 +121,14 @@ async function forward(req, res) {
   const isBinaryPath = path.indexOf('/api/files/') === 0
   if (isBinaryPath || !responseType.includes('json')) {
     const bytes = Buffer.from(await r.arrayBuffer())
-    res.writeHead(r.status, {
+    const headers = {
       'content-type': responseType || 'application/octet-stream',
       'content-length': bytes.length,
       'cache-control': 'private, max-age=3600',
-    })
+    }
+    const disposition = r.headers.get('content-disposition')
+    if (disposition) headers['content-disposition'] = disposition
+    res.writeHead(r.status, headers)
     res.end(bytes)
     return
   }
