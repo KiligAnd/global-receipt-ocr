@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { showConfirmDialog, showToast } from 'vant'
 import { useAuthStore } from '@/stores/auth'
 import { useExpenseListStore } from '@/stores/expenseList'
+import { ERP_MODE } from '@/services/api'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -58,7 +59,7 @@ function resetData() {
     </div>
 
     <div class="card" style="padding: 0 0 4px">
-      <div class="menu-row" @click="router.push('/review')">
+      <div v-if="!ERP_MODE" class="menu-row" @click="router.push('/review')">
         <span style="font-size:18px">🧮</span><span style="flex:1">财务审核</span><span class="arrow">›</span>
       </div>
       <div class="menu-row" @click="router.push('/approvals?scope=my')">
@@ -73,7 +74,7 @@ function resetData() {
       <div v-if="auth.isEntAdmin" class="menu-row" @click="router.push('/members')">
         <span style="font-size:18px">👥</span><span style="flex:1">成员管理</span><span class="arrow">›</span>
       </div>
-      <div class="menu-row" @click="resetData">
+      <div v-if="!ERP_MODE" class="menu-row" @click="resetData">
         <span style="font-size:18px">♻️</span><span style="flex:1">重置演示数据</span><span class="arrow">›</span>
       </div>
       <div class="menu-row" @click="logout">

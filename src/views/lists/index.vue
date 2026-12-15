@@ -5,7 +5,7 @@ import { showToast, showConfirmDialog } from 'vant'
 import { useExpenseListStore } from '@/stores/expenseList'
 import { useTripStore } from '@/stores/trip'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
-import { api } from '@/services/api'
+import { api, ERP_MODE } from '@/services/api'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import FloatAddButton from '@/components/common/FloatAddButton.vue'
 
@@ -373,7 +373,8 @@ function openDetail(l) {
         <div class="lc-foot">
           <span class="lc-time">{{ cardTime(l) }}</span>
           <span class="lc-badges">
-            <button v-if="l.status === 'draft'" class="lc-btn" type="button" @click.stop="submitList(l)">提交审核</button>
+            <button v-if="!ERP_MODE && l.status === 'draft'" class="lc-btn" type="button" @click.stop="submitList(l)">提交审核</button>
+            <button v-else-if="ERP_MODE && l.status === 'draft'" class="lc-btn" type="button" @click.stop="openDetail(l)">查看</button>
             <button v-else-if="l.status === 'approved'" class="lc-btn" type="button" @click.stop="exportList(l)">导出</button>
             <button v-else-if="l.status === 'rejected'" class="lc-btn danger" type="button" @click.stop="openDetail(l)">去修改</button>
             <button v-else-if="l.status === 'pending_review'" class="lc-btn" type="button" @click.stop="openDetail(l)">查看进度</button>

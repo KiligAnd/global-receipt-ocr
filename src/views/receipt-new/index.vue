@@ -5,7 +5,7 @@ import { showToast } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import CountryPicker from '@/components/common/CountryPicker.vue'
 import {
-  dataUrlToBlob, fileToCompressedDataUrl, fileToDataUrl, isAcceptedFile, isPdfDataUrl, isPdfFile,
+  blobToDataUrl, dataUrlToBlob, fileToCompressedDataUrl, fileToDataUrl, isAcceptedFile, isPdfDataUrl, isPdfFile,
   isPdfUrl, MAX_UPLOAD_BYTES, stitchDataUrls,
 } from '@/utils/image'
 import { api, ERP_MODE } from '@/services/api'
@@ -21,6 +21,7 @@ const images = ref([])          // 压缩后的dataURL数组（顺序=拼接顺�
 const staged = ref(null)        // 已暂存的queued票据（识别失败重试不重复暂存；图片变更时重置）
 const recognizing = ref(false)
 const countryPickerShow = ref(false)
+const uploadExt = ref('jpg')
 
 const cur = computed(() => COUNTRIES[country.value])
 
@@ -51,6 +52,7 @@ async function onPickImage(e) {
       return
     }
     images.value = [await fileToDataUrl(picked[0])]
+    uploadExt.value = 'pdf'
     staged.value = null
     showToast('已添加 PDF（多页按同一张票据识别）')
     return
@@ -68,6 +70,7 @@ async function onPickImage(e) {
 
   const urls = await Promise.all(picked.slice(0, remain).map((f) => fileToCompressedDataUrl(f, 1280, 0.85)))
   images.value.push(...urls)
+  uploadExt.value = 'jpg'
   staged.value = null // 图片已变更：下次识别将重新暂存（原queued票据留存票据库可重试）
   showToast(`已添加${urls.length}张（共${images.value.length}张分段）`)
 }
@@ -87,11 +90,34 @@ async function startRecognize() {
       const blob = await buildUploadBlob()
       const receipt = await api.uploadReceipt(blob, {
         country: country.value,
-        fileName: `receipt-${Date.now()}.jpg`,
+        fileName: uploadFileName(blob),
       })
-      receiptStore.applyReceipt(receipt)
-      showToast(`已上传，编号 ${receipt.num}`)
-      router.replace('/receipts')
+      const dataUrl = images.value.length === 1 ? images.value[0] : await blobToDataUrl(blob)
+      const startedAt = Date.now()
+      let local
+      try {
+        local = await api.recognize({ images: [dataUrl], country: country.value })
+      } catch (e) {
+        receiptStore.applyReceipt(receipt)
+        showToast(`已上传，本地识别失败：${e.message || '请稍后重试'}`)
+        router.replace('/receipts')
+        return
+      }
+      let written
+      try {
+        written = await api.writebackOcrResult(receipt.id, local?.ocr || {}, receipt, {
+          durationMs: Date.now() - startedAt,
+        })
+      } catch (e) {
+        receiptStore.applyReceipt(receipt)
+        showToast(`识别完成，但写回 BIP 失败：${e.message || '请稍后重试'}`)
+        router.replace('/receipts')
+        return
+      }
+      receiptStore.applyReceipt(written)
+      receiptStore.startConfirm(written.id)
+      showToast(`已上传并识别，编号 ${written.num}`)
+      router.push('/receipt/confirm')
       return
     }
     let receipt = staged.value
@@ -117,6 +143,17 @@ async function buildUploadBlob() {
   if (images.value.length === 1) return dataUrlToBlob(images.value[0])
   if (images.value.some(isPdfUrl)) throw new Error('PDF 不支持分段拼接，请单张上传')
   return stitchDataUrls(images.value)
+}
+
+function uploadFileName(blob) {
+  const mimeExt = {
+    'application/pdf': 'pdf',
+    'image/png': 'png',
+    'image/bmp': 'bmp',
+    'image/jpeg': 'jpg',
+    'image/jpg': 'jpg',
+  }[String(blob.type || '').toLowerCase()]
+  return `receipt-${Date.now()}.${mimeExt || uploadExt.value || 'jpg'}`
 }
 </script>
 
@@ -170,10 +207,10 @@ async function buildUploadBlob() {
       <div class="form-hint">未选国家也没关系，识别结果会以票面为准自动更正。</div>
 
       <div v-if="ERP_MODE" class="upload-hint" style="padding:0 2px 10px">
-        上传后票据进入“识别中”，识别服务接入后自动转为“待确认”
+        上传后写入 BIP 库并调用本地识别，识别完成后自动回写 BIP
       </div>
       <button class="btn btn-primary btn-lg" :disabled="!images.length" @click="startRecognize">
-        {{ ERP_MODE ? '⬆️ 上传票据' : '🔍 开始识别' }}
+        {{ ERP_MODE ? '⬆️ 上传并识别' : '🔍 开始识别' }}
       </button>
     </div>
 

@@ -97,7 +97,13 @@ const ERP_TO_UI_EXPENSE = {
   OTHER: 'other',
 }
 
-export const toErpExpenseType = (key) => UI_TO_ERP_EXPENSE[key] || 'OTHER'
+const ERP_EXPENSE_TYPES = new Set(EXPENSE_TYPES.map((t) => t.code))
+
+export const toErpExpenseType = (key) => {
+  const value = String(key || '')
+  if (ERP_EXPENSE_TYPES.has(value.toUpperCase())) return value.toUpperCase()
+  return UI_TO_ERP_EXPENSE[value] || 'OTHER'
+}
 export const toUiExpenseType = (code) => ERP_TO_UI_EXPENSE[code] || 'other'
 
 // 本期只开放 3 个报销单类型
@@ -156,6 +162,42 @@ export function receiptToView(r, digitsMap = {}) {
     imageUrls: r.images?.map((x) => x.url).filter(Boolean) ?? r.imageUrls ?? [],
     imageMime: r.images?.[0]?.mime ?? r.imageMime ?? null,
     imageMimes: r.images?.map((x) => x.mime) ?? r.imageMimes ?? [],
+  }
+}
+
+// 本地识别结果 → 回写 BIP 的请求体
+export function ocrToWritebackPayload(ocr, base = {}, digitsMap = {}) {
+  const inv = Array.isArray(ocr?.invoices) && ocr.invoices.length ? ocr.invoices[0] : {}
+  const currency = String(ocr?.currency || base?.currency || 'CNY').toUpperCase()
+  const digits = digitsMap[currency]
+  const rawCategory = String(ocr?.expenseType || '').trim().toLowerCase()
+  const category = rawCategory === 'meal' ? 'living' : rawCategory
+  const expenseType = category
+    ? toErpExpenseType(category)
+    : base?.expenseTypeCode || 'OTHER'
+  const quantity = inv.quantity == null || inv.quantity === '' ? null : String(inv.quantity)
+  return {
+    country: ocr?.country || base?.country || null,
+    currency,
+    expenseType,
+    billDate: inv.date ?? null,
+    merchant: inv.merchantName || inv.merchantNameZh || null,
+    description: inv.description ?? null,
+    invoiceNo: inv.invoiceNo || null,
+    unitPrice: toMinor(inv.unitPrice, currency, digits),
+    quantity,
+    totalAmount: toMinor(inv.total, currency, digits),
+    taxAmount: toMinor(inv.taxAmount, currency, digits),
+    confidenceDoc: ocr?.confidenceLevel || null,
+    confidenceScore: ocr?.confidenceScore == null ? null : Math.round(ocr.confidenceScore),
+    confidenceFields: ocr?.fields || null,
+    reviewStatus: ocr?.reviewStatus || null,
+    warnings: Array.isArray(ocr?.warnings) ? ocr.warnings : [],
+    documentType: ocr?.documentType || null,
+    countryConfidence: ocr?.countryConfidence || null,
+    expenseTypeConfidence: ocr?.expenseTypeConfidence || null,
+    details: Array.isArray(inv.details) ? inv.details : [],
+    raw: ocr?.raw || null,
   }
 }
 

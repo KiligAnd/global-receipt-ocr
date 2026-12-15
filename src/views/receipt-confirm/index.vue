@@ -6,7 +6,7 @@ import { COUNTRIES } from '@/config/countries'
 import CountryPicker from '@/components/common/CountryPicker.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import { fmtRmb } from '@/utils/format'
-import { api } from '@/services/api'
+import { api, ERP_MODE } from '@/services/api'
 import { useReceiptStore } from '@/stores/receipt'
 import { useTripStore } from '@/stores/trip'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
@@ -70,7 +70,9 @@ onMounted(async () => {
   // 确认页也要用到消费类型名称，同样确保字典已加载
   typeStore.fetchTypes()
   if (!id.value) return router.replace('/receipt/new')
-  await receiptStore.fetchReceipts()
+  if (!receiptStore.receipts.some((r) => r.id === id.value)) {
+    await receiptStore.fetchReceipts()
+  }
   await loadReceipt(id.value)
   if (!receipt.value) return router.replace('/receipt/new')
   applyDraft()
@@ -284,9 +286,11 @@ async function retryRecognize() {
 async function loadReceipt(rid) {
   const local = receiptStore.receipts.find((r) => r.id === rid)
   try {
-    receipt.value = local || await api.getReceipt(rid)
+    const fetched = await api.getReceipt(rid)
+    receipt.value = fetched
+    receiptStore.applyReceipt(fetched)
   } catch {
-    receipt.value = null
+    receipt.value = local || null
   }
 }
 
@@ -668,6 +672,7 @@ async function confirmReceipt() {
       currency: currencyCode.value,
       country: form.country,
       expenseType: form.expenseType,
+      expenseTypeCode: typeStore.categoryOf(form.expenseType),
       // 报销类型：差旅费/材料费，服务端按它决定入哪类清单
       bizType: form.bizType,
       purpose: form.purpose.trim(),
@@ -979,7 +984,7 @@ async function confirmReceipt() {
           >🗑️ 删除票据</button>
         </template>
         <template v-else>
-          <button class="btn btn-outline" :disabled="reRecognizing" @click="reRecognize">
+          <button v-if="!ERP_MODE" class="btn btn-outline" :disabled="reRecognizing" @click="reRecognize">
             {{ reRecognizing ? '识别中…' : '重新识别' }}
           </button>
           <button class="btn btn-primary" :disabled="submitting" @click="confirmReceipt">确认并核算</button>
