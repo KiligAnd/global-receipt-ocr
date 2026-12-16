@@ -57,9 +57,35 @@ CREATE TABLE IF NOT EXISTS batches (
   total_count  INTEGER NOT NULL,
   done_count   INTEGER NOT NULL DEFAULT 0,
   failed_count INTEGER NOT NULL DEFAULT 0,
+  -- 自动重试用掉没有：0=还没用（失败后允许自动重提一次），1=已用过
+  auto_retry_used INTEGER NOT NULL DEFAULT 0,
   status       TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running','finished','aborted')),
   created_at   INTEGER NOT NULL,
   finished_at  INTEGER
+);
+
+-- 批量识别任务（对接 invoice-ocr /voucher/recognition/batch）
+-- 一次提交一行；重试会产生新 job，票据用 ocr_job_id 指回“当前生效”的任务，
+-- 旧 job 晚到的结果靠它校验丢弃，避免覆盖用户已改过的票
+CREATE TABLE IF NOT EXISTS batch_jobs (
+  id               TEXT PRIMARY KEY,
+  batch_id         TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+  job_id           TEXT NOT NULL UNIQUE,
+  client_batch_id  TEXT NOT NULL,
+  attempt          INTEGER NOT NULL DEFAULT 0,
+  -- image=图片批量接口 / pdf=PDF 专用接口（一次一份 PDF）
+  source           TEXT,
+  -- PDF 拆出的页数；图片 job 等于文件数
+  page_count       INTEGER,
+  provider_status  TEXT,
+  total            INTEGER NOT NULL DEFAULT 0,
+  success          INTEGER NOT NULL DEFAULT 0,
+  failed           INTEGER NOT NULL DEFAULT 0,
+  total_ms         INTEGER,
+  poll_fail_count  INTEGER NOT NULL DEFAULT 0,
+  created_at       INTEGER NOT NULL,
+  finished_at      INTEGER,
+  last_poll_at     INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS trips (
@@ -178,9 +204,18 @@ CREATE TABLE IF NOT EXISTS receipts (
   rate_source             TEXT,    -- API / LOCAL / LOCAL_FALLBACK
   -- v8：人民币总价（分），确认时按汇率换算后落库
   rmb_amount              INTEGER,
+  -- v9：识别接口返回的金额口径与差额（判断明细是否遗漏时用）
+  amount_layer            TEXT,    -- gross=明细金额含税 / net=明细金额未税（税只写在票级）
+  amount_gap              REAL,    -- 接口按各自口径算好的明细与票面差额（主单位）
+  tax_gap                 REAL,    -- 逐行税额合计与票级税额的差额
 
   status            TEXT NOT NULL DEFAULT 'queued'
                     CHECK (status IN ('queued','recognizing','pending','confirmed','used','failed')),
+  -- 批量识别：当前生效的任务号、批次内序号与页码
+  -- 图片恒为第 1 页；PDF 由识别服务按页拆票，第 2 页起会补建本地票据并共用同一个 PDF
+  ocr_job_id        TEXT,
+  ocr_index         INTEGER,
+  ocr_page          INTEGER,
   fail_reason       TEXT,
   retry_count       INTEGER NOT NULL DEFAULT 0,
   next_retry_at     INTEGER,
@@ -402,6 +437,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 CREATE INDEX IF NOT EXISTS idx_receipts_owner_status ON receipts(owner_id, status);
 CREATE INDEX IF NOT EXISTS idx_receipts_trip         ON receipts(trip_id);
 CREATE INDEX IF NOT EXISTS idx_receipts_batch        ON receipts(batch_id);
+CREATE INDEX IF NOT EXISTS idx_batch_jobs_batch      ON batch_jobs(batch_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_receipts_list         ON receipts(list_id);
 CREATE INDEX IF NOT EXISTS idx_receipts_dup          ON receipts(bill_date, total_amount, country);
 CREATE INDEX IF NOT EXISTS idx_receipts_invoice      ON receipts(invoice_no);

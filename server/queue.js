@@ -45,11 +45,12 @@ export function enqueueMany(receiptIds, token) {
 }
 
 // 定时扫描到期重试任务
+// 批量识别的票由 batch-poller 负责（状态是 recognizing 且带 ocr_job_id），这里只处理同步识别
 function scanDue() {
   const now = Date.now()
   const rows = db.prepare(`
     SELECT id FROM receipts
-    WHERE status = 'queued' AND deleted_at IS NULL
+    WHERE status = 'queued' AND deleted_at IS NULL AND ocr_job_id IS NULL
       AND (next_retry_at IS NULL OR next_retry_at <= ?)
     ORDER BY created_at
     LIMIT 20
@@ -58,10 +59,11 @@ function scanDue() {
 }
 
 // 启动恢复：上次进程被杀时停在“识别中”的票据退回待识别
+// 批量识别的票保留 recognizing，由 batch-poller 续跑，不能在这里打回队列
 export function recoverInterrupted() {
   const reset = db.prepare(`
     UPDATE receipts SET status = 'queued', updated_at = ?
-    WHERE status = 'recognizing' AND deleted_at IS NULL
+    WHERE status = 'recognizing' AND deleted_at IS NULL AND ocr_job_id IS NULL
   `).run(Date.now())
   if (reset.changes) console.log(`[queue] 恢复 ${reset.changes} 张中断的识别任务`)
 

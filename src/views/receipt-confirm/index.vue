@@ -528,22 +528,61 @@ function cleanDetails() {
   })
 }
 
-// ===== 金额汇总：明细三列合计 vs 票面总额 =====
+// ===== 金额汇总：明细合计 vs 票面总额 =====
 const round2 = (n) => Math.round(Number(n) * 100) / 100
 const sumOf = (key) => editableDetails.value.reduce((sum, d) => {
   const v = Number(d[key])
   return Number.isFinite(v) ? sum + v : sum
 }, 0)
 
+// 金额口径：gross=明细金额已含税；net=明细金额未税，税只写在票级
+// 老票据没有这个字段（null），判定时退回接口给的差额
+const amountLayer = computed(() => receipt.value?.amountLayer || null)
+
+// 票级税额：net 口径下它就是明细之外单独列出的那部分税
+const receiptTax = computed(() => {
+  const tax = Number(form.taxAmount)
+  return Number.isFinite(tax) ? tax : 0
+})
+
 const detailsGross = computed(() => round2(sumOf('amount')))
-// 明细合计与票面总额的差额（允许 0.01 分位舍入，超过才提示核对）
+// 与票面总额比较的明细合计：未税口径先把票级税额加回来，否则会误报“相差税额”
+const detailsWithTax = computed(() => {
+  if (amountLayer.value === 'net') return round2(detailsGross.value + receiptTax.value)
+  return detailsGross.value
+})
+
+// 实时差额：人工改过总价或明细后依然准确
 const grossDiff = computed(() => {
   if (form.total === '' || form.total == null) return null
   const total = Number(form.total)
   if (!Number.isFinite(total)) return null
-  return round2(total - detailsGross.value)
+  return round2(total - detailsWithTax.value)
 })
-const grossDiffVisible = computed(() => grossDiff.value != null && Math.abs(grossDiff.value) > 0.01)
+
+// 识别时接口按各自口径算好的差额：没有口径字段的老票据用它判断
+const apiAmountGap = computed(() => {
+  const gap = receipt.value?.amountGap
+  if (gap == null || !Number.isFinite(Number(gap))) return null
+  return Number(gap)
+})
+
+// 是否提示漏明细：新票据按实时差额；老票据优先信任接口差额
+const grossDiffVisible = computed(() => {
+  if (amountLayer.value) return grossDiff.value != null && Math.abs(grossDiff.value) > 0.01
+  if (apiAmountGap.value != null) return Math.abs(apiAmountGap.value) > 0.01
+  if (grossDiff.value == null) return false
+  // 兜底：差额刚好等于票级税额，说明税单独列示，不是漏明细
+  const diff = Math.abs(grossDiff.value)
+  if (receiptTax.value > 0 && Math.abs(diff - receiptTax.value) <= 0.01) return false
+  return diff > 0.01
+})
+
+// 提示里展示的差额：与上面的判定口径保持一致
+const shownGap = computed(() => {
+  if (!amountLayer.value && apiAmountGap.value != null) return apiAmountGap.value
+  return grossDiff.value
+})
 
 // null统一显示"—"（规范：null=无法辨认或票面不存在，禁止默认填0或空串）
 const dash = (v) => (v == null || v === '' ? '—' : v)
@@ -565,6 +604,21 @@ function taxText(d) {
   if (!Number.isFinite(tax) || tax === 0) return ''
   return `净额 ${fmtAmt(d.netAmount)} · 税额 ${fmtAmt(d.taxAmount)}`
 }
+
+// 明细标题上的口径标注：让业务员知道明细金额是含税还是未税
+const detailLayerLabel = computed(() => {
+  if (amountLayer.value === 'net') return ' · 未税金额'
+  if (amountLayer.value === 'gross') return ' · 含税金额'
+  return ''
+})
+
+// 漏明细提示文案：未税口径把换算过程写出来，避免业务员看不懂差额从哪来
+const diffNote = computed(() => {
+  if (amountLayer.value === 'net') {
+    return `明细未税金额 ${fmtAmt(detailsGross.value)} + 票级税额 ${fmtAmt(receiptTax.value)} = ${fmtAmt(detailsWithTax.value)}，与票面总额相差 ${shownGap.value}，请核对是否有遗漏明细`
+  }
+  return `明细价税合计与票面总额相差 ${shownGap.value}，请核对是否有遗漏明细`
+})
 
 // 重新识别：服务端读库内图集重识别（queued管线），完成后刷新表单与明细
 async function reRecognize() {
@@ -932,11 +986,11 @@ async function confirmReceipt() {
 
       <!-- 明细（展示态卡片 + 底部抽屉编辑） -->
       <div class="card fade-up d2">
-        <div class="card-title">📋 识别明细（{{ editableDetails.length }}项）</div>
+        <div class="card-title">📋 识别明细（{{ editableDetails.length }}项{{ detailLayerLabel }}）</div>
 
         <!-- 明细合计与票面总额不一致时才提示，正常情况不占空间 -->
         <div v-if="grossDiffVisible" class="diff-note">
-          明细价税合计与票面总额相差 {{ grossDiff }}，请核对是否有遗漏明细
+          {{ diffNote }}
         </div>
 
         <div v-for="(d, i) in editableDetails" :key="i" class="mi-row">

@@ -211,11 +211,15 @@ export const api = {
   receiptHistory: (id) => request(`/api/receipts/${id}/history`),
 
   // 批量上传：立即返回批次号，识别在服务端队列执行，可离开页面
+  // 一次提交可以有图片与 PDF 混选：图片走批量接口，PDF 由服务端逐份按页拆票
   createBatch: (data) =>
     ERP_MODE ? notInErp() : request('/api/batches', { method: 'POST', body: data, timeout: 120000 }),
   getBatch: (batchNo) => (ERP_MODE ? notInErp() : request(`/api/batches/${batchNo}`)),
   retryBatch: (batchNo) =>
     ERP_MODE ? notInErp() : request(`/api/batches/${batchNo}/retry`, { method: 'POST', body: {} }),
+  // 取消整批：未开始的票据置“已取消”，已在识别中的会跑完
+  cancelBatch: (batchNo) =>
+    ERP_MODE ? notInErp() : request(`/api/batches/${batchNo}/cancel`, { method: 'POST', body: {} }),
 
   // ===== 本地BFF：清单 =====
   listLists: async (summary = false) => {

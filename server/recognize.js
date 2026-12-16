@@ -187,6 +187,9 @@ function writeInvoice(receiptId, invoice, ocr, ctx) {
       tax_source = ?,
       tax_rounding_diff = ?,
       tax_info = ?,
+      amount_layer = ?,
+      amount_gap = ?,
+      tax_gap = ?,
       invoice_no = ?,
       receipt_num = ?,
       tax_id = ?,
@@ -229,6 +232,10 @@ function writeInvoice(receiptId, invoice, ocr, ctx) {
     invoice.taxSource || null,
     invoice.taxRoundingDiff ?? null,
     invoice.taxInfo ? JSON.stringify(invoice.taxInfo) : null,
+    // 金额口径与接口算好的差额：确认页按口径判断“明细是否漏行”
+    invoice.amountLayer || null,
+    invoice.amountGap ?? null,
+    invoice.taxGap ?? null,
     invoice.invoiceNo || null,
     invoice.receiptNum || null,
     invoice.taxId || null,
@@ -293,6 +300,43 @@ function splitExtraInvoices(row, ocr, ctx) {
     created.push(child)
   }
   return created
+}
+
+/**
+ * 把一份识别结果写回票据：同步识别与批量轮询共用
+ * 调用方保证 ocr.invoices 至少有一条（接口校验在 ocr-core / voucher-batch 里做）
+ * @param {string} receiptId
+ * @param {object} ocr mapExtract 之后的结构
+ * @param {{countBatch?: boolean}} options countBatch=false 时不动批次计数（批量识别自己统一结算）
+ */
+export function applyOcrResult(receiptId, ocr, options = {}) {
+  const row = db.prepare('SELECT * FROM receipts WHERE id = ? AND deleted_at IS NULL').get(receiptId)
+  if (!row) {
+    const err = new Error('票据不存在')
+    err.status = 404
+    throw err
+  }
+  const primary = ocr.invoices[0]
+  const currency = resolveCurrency(ocr.currency, row.currency)
+  const country = resolveCountry(ocr.country, row.country)
+  // 主票类型：精确类型优先（票级 → 顶层），再退回模型大类
+  const expenseType = resolveExpenseType(pickExpenseCandidates(primary, ocr), row.expense_type)
+  const ctx = {
+    currency,
+    country,
+    expenseType,
+    // 暂存时业务员选的消费类型：'' 表示明确没选（确认页不提示差异），NULL 是老数据按库内值兜底
+    expenseTypeSelected: row.expense_type_selected === ''
+      ? null
+      : (row.expense_type_selected || row.expense_type),
+  }
+  writeInvoice(row.id, primary, ocr, ctx)
+  const splits = splitExtraInvoices(row, ocr, ctx)
+  // 批次计数只在同步识别时推进；批量识别的票由 batch-poller 结束后统一重算
+  if (options.countBatch !== false) bumpBatch(row.batch_id, 'success')
+
+  const updated = db.prepare('SELECT * FROM receipts WHERE id = ?').get(row.id)
+  return { receipt: mapReceipt(updated), splits: splits.map((s) => mapReceipt(s)) }
 }
 
 /**
@@ -376,25 +420,6 @@ export async function recognizeOne(receiptId, options = {}) {
     ocr = mockOcr(row.country, categoryOf(row.expense_type))
   }
 
-  // 成功：先写主票据，再按需要拆分
-  const primary = ocr.invoices[0]
-  const currency = resolveCurrency(ocr.currency, row.currency)
-  const country = resolveCountry(ocr.country, row.country)
-  // 主票类型：精确类型优先（票级 → 顶层），再退回模型大类
-  const expenseType = resolveExpenseType(pickExpenseCandidates(primary, ocr), row.expense_type)
-  const ctx = {
-    currency,
-    country,
-    expenseType,
-    // 暂存时业务员选的消费类型：'' 表示明确没选（确认页不提示差异），NULL 是老数据按库内值兜底
-    expenseTypeSelected: row.expense_type_selected === ''
-      ? null
-      : (row.expense_type_selected || row.expense_type),
-  }
-  writeInvoice(row.id, primary, ocr, ctx)
-  const splits = splitExtraInvoices(row, ocr, ctx)
-  bumpBatch(row.batch_id, 'success')
-
-  const updated = db.prepare('SELECT * FROM receipts WHERE id = ?').get(row.id)
-  return { skipped: false, receipt: mapReceipt(updated), splits: splits.map((s) => mapReceipt(s)) }
+  // 成功：写主票据 + 按需拆分，落库逻辑与批量识别共用
+  return { skipped: false, ...applyOcrResult(row.id, ocr) }
 }

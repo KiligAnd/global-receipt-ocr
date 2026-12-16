@@ -16,12 +16,15 @@ import ratesRouter from './routes/rates.js'
 import ocrRouter from './routes/ocr.js'
 import metaRouter from './routes/meta.js'
 import { refreshConsumptionTypes } from './consumption-types.js'
+import { resumeBatchJobs } from './batch-poller.js'
 import erpGateway from './erp-gateway.js'
 
 loadEnv()
 const boot = initDb()
 if (boot.migrated) console.log('[db] 已完成 v1 → v2 数据迁移')
 startQueue()
+// 批量识别是异步任务：上次进程退出时未完成的 job 在这里续跑，不重复提交
+resumeBatchJobs().catch((e) => console.warn('[batch] 恢复未完成任务失败:', e?.message || e))
 // 启动时预热消费类型字典（失败不影响启动，走本地兜底）
 refreshConsumptionTypes(true)
 

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { showToast } from 'vant'
+import { showConfirmDialog, showToast } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import CountryPicker from '@/components/common/CountryPicker.vue'
 import { fileToCompressedWithHash, isAcceptedFile, isPdfDataUrl, MAX_UPLOAD_BYTES } from '@/utils/image'
@@ -18,6 +18,8 @@ const country = ref('PH')
 const type = ref('')
 // 批量上限与方案一致：50 张/次
 const BATCH_LIMIT = 50
+// 单批请求体上限（PDF 不压缩，按原始体积累计）：超过就提示分批，避免网关直接 413
+const MAX_BATCH_BYTES = 25 * 1024 * 1024
 // 每张图 = 一张独立票据，同时带上感知指纹供服务端查重
 const images = ref([]) // [{ dataUrl, phash }]
 const submitting = ref(false)
@@ -26,7 +28,8 @@ const typePickerShow = ref(false)
 
 // 批次进度：由服务端统计，离开页面也会继续识别
 const batchNo = ref('')
-const progress = ref({ total: 0, done: 0, failed: 0, finished: false, items: [] })
+const progress = ref({ total: 0, done: 0, failed: 0, pending: 0, finished: false, items: [] })
+const cancelling = ref(false)
 let timer = null
 
 const cur = computed(() => COUNTRIES[country.value])
@@ -52,8 +55,9 @@ async function onPickImage(e) {
   // 逐个校验格式与大小，不符合的直接跳过并提示，避免整批提交时才失败
   const picked = []
   for (const file of files.slice(0, remain)) {
+    // 支持图片与 PDF：PDF 由识别服务逐页拆成多张票，前端只做体积校验
     if (!isAcceptedFile(file)) {
-      showToast(`${file.name} 格式不支持（仅 jpg / png / bmp / pdf）`)
+      showToast(`${file.name} 格式不支持（仅支持 jpg / png / bmp / pdf）`)
       continue
     }
     if (file.size > MAX_UPLOAD_BYTES) {
@@ -73,10 +77,15 @@ function removeImage(i) {
   images.value.splice(i, 1)
 }
 
-// 提交批次：服务端立刻返回批次号，识别在后台队列里跑
+// 提交批次：服务端立刻受理并返回批次号，识别在服务端后台进行
 // 所以这里不需要遮罩等待，用户可以离开页面
 async function startBatch() {
   if (!images.value.length || submitting.value) return
+  // PDF 不做压缩，原样上传；一次性提交太多容易触发网关体积上限，按总量兜底提示
+  const totalBytes = images.value.reduce((sum, img) => sum + Math.round(img.dataUrl.length * 0.75), 0)
+  if (totalBytes > MAX_BATCH_BYTES) {
+    return showToast('本批文件过大（超过 25MB），请分批提交')
+  }
   submitting.value = true
   try {
     const d = await api.createBatch({
@@ -86,9 +95,16 @@ async function startBatch() {
       type: type.value,
     })
     batchNo.value = d.batchNo
-    progress.value = { total: d.acceptedCount, done: 0, failed: 0, finished: false, items: [] }
+    const tickets = d.ticketCount || d.acceptedCount || 0
+    progress.value = { total: tickets, done: 0, failed: 0, pending: tickets, finished: false, items: [] }
     for (const r of d.receipts) receiptStore.applyReceipt(r)
-    showToast(`已提交 ${d.acceptedCount} 张，识别在后台进行`)
+    // PDF 会被拆成多张票：文件数与票数不一致时说清楚，避免业务员以为少传了
+    const splitHint = tickets > (d.fileCount || 0) ? `（${d.fileCount} 个文件，PDF 按页拆成 ${tickets} 张票）` : ''
+    if (d.rejected?.length) {
+      showToast(`已受理 ${tickets} 张${splitHint}，${d.rejected.length} 个文件被拒：${d.rejected[0].reason}`)
+    } else {
+      showToast(`已提交 ${tickets} 张${splitHint}，识别在后台进行`)
+    }
     startPolling(d.batchNo)
   } catch (e) {
     showToast(e.message || '提交失败')
@@ -121,21 +137,51 @@ function stopPolling() {
 
 onUnmounted(stopPolling)
 
-// 重试批次内失败项
+// 重试批次内失败项：服务端换新的幂等键重新提交，票据编号不变
 async function retryFailed() {
   try {
     const r = await api.retryBatch(batchNo.value)
-    showToast(`已重新提交 ${r.retried} 张`)
+    // PDF 拆页失败无法单独重传单页，服务端会把这类文件跳过并给出原因
+    if (r.skipped?.length) {
+      showToast(`已重提 ${r.retried} 个文件；${r.skipped.length} 个 PDF 需删除后重新上传`)
+    } else {
+      showToast(`已重新提交 ${r.retried} 个文件`)
+    }
     startPolling(batchNo.value)
   } catch (e) {
     showToast(e.message || '重试失败')
   }
 }
 
+// 取消整批：未开始的票据置“已取消”，已在识别的会跑完
+async function cancelCurrentBatch() {
+  if (cancelling.value || progress.value.finished) return
+  try {
+    await showConfirmDialog({
+      title: '取消本批次？',
+      message: '还未开始识别的票据会被取消并标记为失败，正在识别的会继续跑完。',
+      confirmButtonText: '取消批次',
+      cancelButtonText: '再等等',
+    })
+  } catch {
+    return
+  }
+  cancelling.value = true
+  try {
+    await api.cancelBatch(batchNo.value)
+    await receiptStore.fetchReceipts(true)
+    showToast('已取消未开始的票据')
+  } catch (e) {
+    showToast(e.message || '取消失败')
+  } finally {
+    cancelling.value = false
+  }
+}
+
 function resetBatch() {
   stopPolling()
   batchNo.value = ''
-  progress.value = { total: 0, done: 0, failed: 0, finished: false, items: [] }
+  progress.value = { total: 0, done: 0, failed: 0, pending: 0, finished: false, items: [] }
   images.value = []
 }
 </script>
@@ -165,6 +211,10 @@ function resetBatch() {
             <span>已完成 {{ progress.done }} / {{ progress.total }}</span>
             <span v-if="progress.failed" style="color:var(--danger)">失败 {{ progress.failed }}</span>
           </div>
+          <!-- 批次耗时取识别服务统计，不用 HTTP 请求耗时 -->
+          <div v-if="progress.totalMs" style="font-size:11px;color:var(--text-tertiary);margin-top:4px">
+            识别耗时 {{ (progress.totalMs / 1000).toFixed(1) }} 秒<template v-if="progress.autoRetryUsed"> · 已自动重试 1 次</template>
+          </div>
 
           <div v-if="progress.items?.length" style="margin-top:12px;max-height:40vh;overflow-y:auto">
             <div
@@ -172,15 +222,23 @@ function resetBatch() {
               :key="it.id"
               style="display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:7px 0;border-bottom:1px solid var(--border-light)"
             >
-              <span class="tnum">{{ it.num }}</span>
+              <span class="tnum">
+                {{ it.num }}<template v-if="it.page > 1"> · 第{{ it.page }}页</template>
+              </span>
               <span :style="{ color: it.status === 'failed' ? 'var(--danger)' : 'var(--text-secondary)' }">
-                {{ it.status === 'failed' ? (it.failReason || '识别失败') : it.status === 'pending' ? '待确认' : it.status === 'queued' ? '排队中' : '识别中' }}
+                {{ it.status === 'failed' ? (it.failReason || '识别失败') : it.status === 'pending' ? '待确认' : it.status === 'recognizing' ? '识别中' : '排队中' }}
               </span>
             </div>
           </div>
 
           <div class="upload-actions" style="margin-top:14px">
             <button v-if="progress.failed" class="btn btn-outline" @click="retryFailed">重试失败项</button>
+            <button
+              v-if="!progress.finished"
+              class="btn btn-outline"
+              :disabled="cancelling"
+              @click="cancelCurrentBatch"
+            >{{ cancelling ? '取消中…' : '取消批次' }}</button>
             <button class="btn btn-primary" @click="router.push('/receipts')">去票据库确认</button>
           </div>
           <button class="btn btn-outline" style="width:100%;margin-top:10px" type="button" @click="resetBatch">
@@ -228,7 +286,7 @@ function resetBatch() {
             <div class="upload-text">批量拍照或上传多张票据</div>
             <div class="upload-hint">支持 JPG / PNG / BMP / PDF，单个文件最大10MB</div>
             <div class="upload-hint">一次最多{{ BATCH_LIMIT }}张，提交后可离开页面</div>
-            <div class="upload-hint">单张长票分段拍摄请用「录入票据」</div>
+            <div class="upload-hint">PDF 会按页拆成多张票；长票分段拍摄请用「录入票据」</div>
           </div>
           <!-- 票据缩略图（横滑，可删除/追加） -->
           <div v-else class="seg-list">

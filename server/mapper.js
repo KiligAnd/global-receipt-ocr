@@ -69,6 +69,10 @@ export function mapReceipt(row, options = {}) {
     taxSource: row.tax_source || null,
     taxRoundingDiff: row.tax_rounding_diff ?? null,
     taxInfo: parseJson(row.tax_info),
+    // 金额口径与接口算好的差额：gross=明细含税，net=明细未税（税单列在票级）
+    amountLayer: row.amount_layer || null,
+    amountGap: row.amount_gap ?? null,
+    taxGap: row.tax_gap ?? null,
     documentType: row.document_type || null,
     countryConfidence: row.country_confidence || null,
     countryEvidence: parseJson(row.country_evidence) || [],

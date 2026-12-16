@@ -112,6 +112,14 @@ function mapInvoice(inv = {}) {
     taxSource: inv.tax_source || null,
     taxRoundingDiff: inv.tax_rounding_diff ?? null,
     taxInfo: inv.tax_info || null,
+    // 金额口径：gross=明细金额含税，net=明细金额未税（税单独写在票级）
+    // 单据是否漏明细要按口径判断，不能一律按含税比较
+    amountLayer: inv.amount_layer || null,
+    // 接口按各自口径算好的差额：amount_gap=明细与票面总额差，tax_gap=逐行税额与票级税额差
+    amountGap: inv.amount_gap ?? null,
+    taxGap: inv.tax_gap ?? null,
+    // 单价是否含税，仅供排查：与 amount_layer 不是一回事，不能拿它判断明细口径
+    priceIncludesTax: inv.price_includes_tax ?? null,
     description: inv.description || fallbackDesc,
     details,
     purpose: inv.purpose ?? null,

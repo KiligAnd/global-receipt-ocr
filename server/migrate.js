@@ -503,38 +503,127 @@ function applyV8(db) {
   db.pragma('user_version = 8')
 }
 
-export function migrateIfNeeded(db, { dataDir, uploadDir }) {
-  const version = db.pragma('user_version', { simple: true })
-  if (version >= 8) return { fresh: false, migrated: false }
-
-  // 已经是 v7 的库：只补人民币总价
-  if (version >= 7) {
-    applyV8(db)
-    return { fresh: false, migrated: true, toVersion: 8 }
+// v9：识别结果的金额口径与差额
+// 含税票（gross）与税单列票（net）的勾稽公式不同，页面判断“是否漏明细”必须知道口径
+function applyV9(db) {
+  const addColumn = (table, column, type) => {
+    if (columnsOf(db, table).has(column)) return
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`)
   }
 
-  // 已经是 v6 的库：先补汇率快照，再补人民币总价
+  addColumn('receipts', 'amount_layer', 'TEXT')
+  addColumn('receipts', 'amount_gap', 'REAL')
+  addColumn('receipts', 'tax_gap', 'REAL')
+
+  db.prepare('INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+    .run(9, 'v9-receipt-amount-layer', Date.now())
+  db.pragma('user_version = 9')
+}
+
+// v10：批量识别任务表
+// 批量识别是异步任务：本地票据先落库并置“识别中”，再提交给识别服务拿 job_id；
+// 这里只补列与表，历史数据不回填（老票据没有 job，继续按同步识别结果展示）
+function applyV10(db) {
+  const addColumn = (table, column, type) => {
+    if (columnsOf(db, table).has(column)) return
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`)
+  }
+
+  addColumn('receipts', 'ocr_job_id', 'TEXT')
+  addColumn('receipts', 'ocr_index', 'INTEGER')
+  addColumn('receipts', 'ocr_page', 'INTEGER')
+  addColumn('batches', 'auto_retry_used', 'INTEGER NOT NULL DEFAULT 0')
+
+  // batch_jobs 与索引都在 schema 里用 IF NOT EXISTS 定义，重复执行安全
+  createSchema(db)
+
+  db.prepare('INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+    .run(10, 'v10-batch-jobs', Date.now())
+  db.pragma('user_version = 10')
+}
+
+// v11：批量识别任务补来源与页数
+// 图片与 PDF 走两个提交接口：一次提交可能产生 1 个图片 job + N 个 PDF job，
+// 记下来源与页数，方便排障、取消与按页数估算超时
+function applyV11(db) {
+  const addColumn = (table, column, type) => {
+    if (columnsOf(db, table).has(column)) return
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`)
+  }
+
+  addColumn('batch_jobs', 'source', 'TEXT')
+  addColumn('batch_jobs', 'page_count', 'INTEGER')
+
+  db.prepare('INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+    .run(11, 'v11-batch-job-source', Date.now())
+  db.pragma('user_version = 11')
+}
+
+export function migrateIfNeeded(db, { dataDir, uploadDir }) {
+  const version = db.pragma('user_version', { simple: true })
+  if (version >= 11) return { fresh: false, migrated: false }
+
+  // 已经是 v10 的库：只补批量任务来源字段
+  if (version >= 10) {
+    applyV11(db)
+    return { fresh: false, migrated: true, toVersion: 11 }
+  }
+
+  // 已经是 v9 的库：只补批量识别任务表
+  if (version >= 9) {
+    applyV10(db)
+    applyV11(db)
+    return { fresh: false, migrated: true, toVersion: 11 }
+  }
+
+  // 已经是 v8 的库：只补金额口径
+  if (version >= 8) {
+    applyV9(db)
+    applyV10(db)
+    applyV11(db)
+    return { fresh: false, migrated: true, toVersion: 11 }
+  }
+
+  // 已经是 v7 的库：先补人民币总价，再补金额口径
+  if (version >= 7) {
+    applyV8(db)
+    applyV9(db)
+    applyV10(db)
+    applyV11(db)
+    return { fresh: false, migrated: true, toVersion: 11 }
+  }
+
+  // 已经是 v6 的库：先补汇率快照，再补人民币总价与金额口径
   if (version >= 6) {
     applyV7(db)
     applyV8(db)
-    return { fresh: false, migrated: true, toVersion: 8 }
+    applyV9(db)
+    applyV10(db)
+    applyV11(db)
+    return { fresh: false, migrated: true, toVersion: 11 }
   }
 
-  // 已经是 v5 的库：补票据级报销类型 → 汇率 → 人民币总价
+  // 已经是 v5 的库：补票据级报销类型 → 汇率 → 人民币总价 → 金额口径
   if (version >= 5) {
     applyV6(db)
     applyV7(db)
     applyV8(db)
-    return { fresh: false, migrated: true, toVersion: 8 }
+    applyV9(db)
+    applyV10(db)
+    applyV11(db)
+    return { fresh: false, migrated: true, toVersion: 11 }
   }
 
-  // 已经是 v4 的库：补报销类型相关字段后再补汇率与人民币总价
+  // 已经是 v4 的库：补报销类型相关字段后再补汇率、人民币总价与金额口径
   if (version >= 4) {
     applyV5(db)
     applyV6(db)
     applyV7(db)
     applyV8(db)
-    return { fresh: false, migrated: true, toVersion: 8 }
+    applyV9(db)
+    applyV10(db)
+    applyV11(db)
+    return { fresh: false, migrated: true, toVersion: 11 }
   }
 
   // 已经是 v3 的库：补识别字段后再补后续版本
@@ -544,7 +633,10 @@ export function migrateIfNeeded(db, { dataDir, uploadDir }) {
     applyV6(db)
     applyV7(db)
     applyV8(db)
-    return { fresh: false, migrated: true, toVersion: 8 }
+    applyV9(db)
+    applyV10(db)
+    applyV11(db)
+    return { fresh: false, migrated: true, toVersion: 11 }
   }
 
   // 已经是 v2 的库：依次补齐所有版本
@@ -555,7 +647,10 @@ export function migrateIfNeeded(db, { dataDir, uploadDir }) {
     applyV6(db)
     applyV7(db)
     applyV8(db)
-    return { fresh: false, migrated: true, toVersion: 8 }
+    applyV9(db)
+    applyV10(db)
+    applyV11(db)
+    return { fresh: false, migrated: true, toVersion: 11 }
   }
 
   const hasOld = tableExists(db, 'receipts') && columnsOf(db, 'receipts').has('total_price')
@@ -570,7 +665,10 @@ export function migrateIfNeeded(db, { dataDir, uploadDir }) {
     applyV6(db)
     applyV7(db)
     applyV8(db)
-    return { fresh: true, migrated: true, toVersion: 8 }
+    applyV9(db)
+    applyV10(db)
+    applyV11(db)
+    return { fresh: true, migrated: true, toVersion: 11 }
   }
 
   // 旧库：先落盘 WAL，保证备份文件包含最新数据
@@ -621,5 +719,8 @@ export function migrateIfNeeded(db, { dataDir, uploadDir }) {
   applyV6(db)
   applyV7(db)
   applyV8(db)
+  applyV9(db)
+  applyV10(db)
+  applyV11(db)
   return { fresh: false, migrated: true, expect }
 }

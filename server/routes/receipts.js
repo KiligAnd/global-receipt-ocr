@@ -197,8 +197,19 @@ router.post('/:id/retry', (req, res) => {
   if (!row) return res.status(404).json({ success: false, error: '票据不存在' })
   if (row.status !== 'failed') return res.status(409).json({ success: false, error: '仅识别失败的票据可重试' })
 
+  // 批量里由 PDF 拆出来的页票不能单张重试：源文件是整份 PDF，重跑会把所有页当一张票
+  const image = db.prepare('SELECT mime FROM receipt_images WHERE receipt_id = ? ORDER BY seq LIMIT 1').get(row.id)
+  if (row.batch_id && image?.mime === 'application/pdf') {
+    return res.status(409).json({
+      success: false,
+      error: '该票来自 PDF 拆页，请到批量录入页重试整份 PDF，或删除后重新上传',
+    })
+  }
+
+  // 重试回到同步识别：清掉批量任务的 job 指向，避免旧批次结果晚到后覆盖
   db.prepare(`
-    UPDATE receipts SET status = 'queued', retry_count = 0, next_retry_at = ?, fail_reason = NULL, updated_at = ?
+    UPDATE receipts SET status = 'queued', retry_count = 0, next_retry_at = ?, fail_reason = NULL,
+      ocr_job_id = NULL, ocr_index = NULL, updated_at = ?
     WHERE id = ?
   `).run(now(), now(), row.id)
   enqueue(row.id, req.header('authorization'))
