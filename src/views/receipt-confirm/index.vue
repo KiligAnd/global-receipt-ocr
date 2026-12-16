@@ -116,7 +116,7 @@ const rateDateDisplay = computed(() => {
 const rateRmbDisplay = computed(() => {
   if (storedView.value) {
     const r = receipt.value
-    return r?.totalRmb != null ? fmtRmb(r.totalRmb) : '—'
+    return r?.amountCny != null ? fmtRmb(r.amountCny) : '—'
   }
   const rate = currencyCode.value === 'CNY' ? 1 : rateData.value?.rate
   const total = Number(form.total)

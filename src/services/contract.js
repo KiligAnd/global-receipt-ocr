@@ -152,7 +152,7 @@ export function receiptToView(r, digitsMap = {}) {
     totalAmountMinor: r.totalAmount ?? null,
     unitPrice: toMajor(r.unitPrice, currency, digits),
     taxAmount: toMajor(r.taxAmount, currency, digits),
-    amountCny: toMajor(r.amountCny, 'CNY'),
+    amountCny: toMajor(r.amountCny, 'CNY', digitsMap.CNY),
     merchantName: r.merchant ?? r.merchantName ?? null,
     expenseType: r.expenseType ? toUiExpenseType(r.expenseType) : null,
     expenseTypeCode: r.expenseType ?? null,
