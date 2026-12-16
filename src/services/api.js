@@ -399,8 +399,4 @@ export const api = {
     }),
   listPushStatus: (id) => request(`/api/lists/${id}/push-status`),
   listAiCheck: (id) => request(`/api/lists/${id}/ai-check`),
-  listRates: (currency, date) =>
-    ERP_MODE
-      ? notInErp()
-      : request(`/api/rates?currency=${encodeURIComponent(currency)}${date ? `&date=${date}` : ''}`),
 }

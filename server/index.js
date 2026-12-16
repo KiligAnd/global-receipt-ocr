@@ -1,5 +1,5 @@
 // 服务入口
-// 职责：初始化数据库与迁移 → 挂载本地业务接口 → 其余 /api 透传给产品后端
+// 职责：初始化数据库与迁移 → 挂载保留的本地接口 → 其余 /api 透传给产品后端
 
 import express from 'express'
 import { resolve } from 'node:path'
@@ -7,12 +7,8 @@ import { loadEnv } from './env.js'
 import { initDb, db } from './db.js'
 import { resetDemo } from './seed.js'
 import { startQueue } from './queue.js'
-import receiptsRouter from './routes/receipts.js'
 import batchesRouter from './routes/batches.js'
-import listsRouter from './routes/lists.js'
-import tripsRouter from './routes/trips.js'
 import reviewsRouter from './routes/reviews.js'
-import ratesRouter from './routes/rates.js'
 import ocrRouter from './routes/ocr.js'
 import metaRouter from './routes/meta.js'
 import { refreshConsumptionTypes } from './consumption-types.js'
@@ -33,7 +29,7 @@ const app = express()
 app.use(express.json({ limit: '40mb' }))
 app.use('/uploads', express.static(resolve(process.cwd(), 'uploads')))
 
-// ERP 模式：票据相关接口直连 BIP 网关，其余路径继续走本地演示接口
+// ERP 模式：票据相关接口直连 BIP 网关，其余路径继续走本地保留接口
 if (process.env.ERP_MODE === '1') {
   app.use('/api', erpGateway)
   console.log('[erp] 票据接口走 BIP 网关')
@@ -46,12 +42,8 @@ app.get('/api/health', (req, res) => {
   })
 })
 
-app.use('/api/receipts', receiptsRouter)
 app.use('/api/batches', batchesRouter)
-app.use('/api/lists', listsRouter)
-app.use('/api/trips', tripsRouter)
 app.use('/api/reviews', reviewsRouter)
-app.use('/api/rates', ratesRouter)
 app.use('/api/ocr', ocrRouter)
 app.use('/api/meta', metaRouter)
 

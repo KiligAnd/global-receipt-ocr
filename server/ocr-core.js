@@ -1,5 +1,5 @@
 // OCR核心共享模块：图片落盘/读盘 + 8080识别调用 + mock降级预设
-// 供 routes/ocr.js（单次识别）与 routes/receipts.js（上传即入库的识别管线）共用
+// 供 routes/ocr.js 与 routes/batches.js 使用
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve, join, extname } from 'node:path'
 
