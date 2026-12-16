@@ -12,6 +12,7 @@ const TENANT = process.env.BIP_TENANT || ''
 const APP_KEY = process.env.BIP_APP_KEY || ''
 const APP_SECRET = process.env.BIP_APP_SECRET || ''
 const USER_TOKEN = process.env.BIP_USER_TOKEN || ''
+const TOKEN_URL = (process.env.BIP_TOKEN_URL || '').trim()
 const TIMEOUT = Number(process.env.BIP_TIMEOUT || 60000)
 
 const ALLOW = [
@@ -42,8 +43,35 @@ const ALLOW = [
 
 let tokenCache = { token: '', expireAt: 0 }
 
-async function appToken() {
-  if (tokenCache.token && Date.now() < tokenCache.expireAt) return tokenCache.token
+function cacheToken(token, expire) {
+  const seconds = Number(expire || 7200)
+  tokenCache = { token, expireAt: Date.now() + Math.max(60, seconds - 120) * 1000 }
+}
+
+async function tokenByApi() {
+  if (!APP_KEY || !APP_SECRET) throw new Error('缺少 BIP_APP_KEY 或 BIP_APP_SECRET')
+  const sep = TOKEN_URL.includes('?') ? '&' : '?'
+  const r = await fetch(
+    TOKEN_URL + sep + 'appKey=' + encodeURIComponent(APP_KEY),
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ appKey: APP_KEY, appSecret: APP_SECRET }),
+      signal: AbortSignal.timeout(TIMEOUT),
+    },
+  )
+  const body = await r.text()
+  let json = null
+  try { json = JSON.parse(body) } catch { /* 非 JSON 交给下方报错 */ }
+  const token = json?.access_token
+  if (!json?.success || !token) {
+    throw new Error('换取应用令牌失败: ' + (json?.message || body.slice(0, 120)))
+  }
+  cacheToken(token, json.expiresIn)
+  return token
+}
+
+async function tokenBySelfApp() {
   const params = { appKey: APP_KEY, timestamp: String(Date.now()) }
   const payload = Object.keys(params).sort().map((k) => k + params[k]).join('')
   params.signature = crypto.createHmac('sha256', APP_SECRET).update(payload, 'utf8').digest('base64')
@@ -57,9 +85,13 @@ async function appToken() {
   try { json = JSON.parse(body) } catch { /* 非 JSON 交给下方报错 */ }
   const token = json?.data?.access_token
   if (!token) throw new Error('换取应用令牌失败: ' + body.slice(0, 120))
-  const expire = Number(json.data.expire || 7200)
-  tokenCache = { token, expireAt: Date.now() + Math.max(60, expire - 120) * 1000 }
+  cacheToken(token, json.data.expire)
   return token
+}
+
+async function appToken() {
+  if (tokenCache.token && Date.now() < tokenCache.expireAt) return tokenCache.token
+  return TOKEN_URL ? tokenByApi() : tokenBySelfApp()
 }
 
 // 网关按路径文本判重，编辑接口对外加 /update 后缀
