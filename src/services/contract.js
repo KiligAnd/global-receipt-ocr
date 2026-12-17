@@ -1,6 +1,7 @@
 // 接口契约适配层
 // 作用：新契约（V1.4 / ERP）与现有页面字段之间的唯一转换点
 // 原则：页面不直接认后端枚举，只认这里导出的常量与转换函数
+import { withOwnerParam } from '@/utils/owner'
 
 // 金额在库里按最小单位存（分/元），页面按币种小数位展示
 export const CURRENCY_DIGITS = {
@@ -142,6 +143,8 @@ export function receiptToView(r, digitsMap = {}) {
   if (!r) return r
   const currency = r.currency || 'CNY'
   const digits = digitsMap[currency]
+  const imageUrl = r.images?.[0]?.url ?? r.imageUrl ?? null
+  const imageUrls = r.images?.map((x) => x.url).filter(Boolean) ?? r.imageUrls ?? []
   return {
     ...r,
     country: r.country || 'CN',
@@ -158,8 +161,8 @@ export function receiptToView(r, digitsMap = {}) {
     expenseTypeCode: r.expenseType ?? null,
     status: RECEIPT_STATUS_TO_UI[r.receiptStatus] || r.status,
     rate: r.rate != null ? Number(r.rate) : r.rate,
-    imageUrl: r.images?.[0]?.url ?? r.imageUrl ?? null,
-    imageUrls: r.images?.map((x) => x.url).filter(Boolean) ?? r.imageUrls ?? [],
+    imageUrl: withOwnerParam(imageUrl),
+    imageUrls: imageUrls.map((url) => withOwnerParam(url)),
     imageMime: r.images?.[0]?.mime ?? r.imageMime ?? null,
     imageMimes: r.images?.map((x) => x.mime) ?? r.imageMimes ?? [],
   }

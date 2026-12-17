@@ -11,13 +11,14 @@ const GATEWAY = (process.env.BIP_GATEWAY || 'https://test-bip.cei1958.com').repl
 const TENANT = process.env.BIP_TENANT || ''
 const APP_KEY = process.env.BIP_APP_KEY || ''
 const APP_SECRET = process.env.BIP_APP_SECRET || ''
-const USER_TOKEN = (process.env.BIP_USER_TOKEN || '').trim()
 const TOKEN_URL = (process.env.BIP_TOKEN_URL || '').trim()
+const API_PREFIX = (process.env.BIP_API_PREFIX || '').replace(/\/+$/, '')
 const TIMEOUT = Number(process.env.BIP_TIMEOUT || 60000)
 
 const ALLOW = [
   /^\/api\/health$/,
   /^\/api\/me$/,
+  /^\/api\/users\/by-mobile$/,
   /^\/api\/meta\/(expense-types|currencies|reimburse-types|countries|exchange-rate)$/,
   /^\/api\/receipts$/,
   /^\/api\/receipts\/[^/]+$/,
@@ -94,43 +95,16 @@ async function appToken() {
   return TOKEN_URL ? tokenByApi() : tokenBySelfApp()
 }
 
-function normalizeUserToken(value) {
-  const raw = String(value || '').trim()
-  if (!raw) return ''
-  return raw.replace(/^Bearer\s+/i, '').trim()
-}
-
-function cookieValue(req, name) {
-  const raw = req.header('cookie') || ''
-  for (const part of raw.split(';')) {
-    const eq = part.indexOf('=')
-    if (eq < 0) continue
-    if (part.slice(0, eq).trim() !== name) continue
-    const value = part.slice(eq + 1).trim()
-    try {
-      return decodeURIComponent(value)
-    } catch {
-      return value
-    }
-  }
-  return ''
-}
-
-// 用户令牌优先取当前请求：Header → Query → Cookie，取不到再回退本地环境变量
-function userTokenOf(req) {
-  const fromHeader = normalizeUserToken(req.header('yht_access_token') || req.header('x-yht-access-token'))
-  if (fromHeader) return fromHeader
-  const fromQuery = normalizeUserToken(req.query?.yht_access_token)
-  if (fromQuery) return fromQuery
-  const fromCookie = normalizeUserToken(cookieValue(req, 'yht_access_token'))
-  if (fromCookie) return fromCookie
-  return normalizeUserToken(USER_TOKEN)
-}
-
 // 网关按路径文本判重，编辑接口对外加 /update 后缀
 function targetPath(method, pathname) {
   if (method === 'PUT' && /^\/api\/receipts\/[^/]+$/.test(pathname)) return pathname + '/update'
   return pathname
+}
+
+// UAT 网关业务接口统一挂 /ocr/receipt 前缀，DEV 暂不加；by-mobile 两端都走根路径
+function gatewayPath(pathname) {
+  if (!API_PREFIX || pathname === '/api/users/by-mobile' || pathname === '/api/health') return pathname
+  return API_PREFIX + pathname
 }
 
 function readRaw(req) {
@@ -151,7 +125,13 @@ function normalize(body, status) {
   }
   if (json.success !== undefined) return json
   if (json.code === 200 || json.code === '200') {
-    return { success: true, data: json.data ?? null, error: null }
+    const payload = json.data ?? null
+    // 网关透传关闭时会再包一层 code/data，业务信封直接透出给前端
+    if (payload && typeof payload === 'object' && typeof payload.success === 'boolean'
+      && ('data' in payload || 'error' in payload)) {
+      return payload
+    }
+    return { success: true, data: payload, error: null }
   }
   const message = json.message || json.msg || ('网关请求失败(' + status + ')')
   return { success: false, error: { code: json.errorCode || json.code || 'GATEWAY_ERROR', message } }
@@ -162,9 +142,6 @@ async function forward(req, res) {
   const url = new URL(req.originalUrl, 'http://local')
   const path = targetPath(req.method, url.pathname)
   url.searchParams.set('access_token', await appToken())
-  const userToken = userTokenOf(req)
-  if (userToken) url.searchParams.set('yht_access_token', userToken)
-  else url.searchParams.delete('yht_access_token')
 
   const headers = { host: new URL(GATEWAY).host }
   const contentType = req.header('content-type')
@@ -178,7 +155,7 @@ async function forward(req, res) {
     headers['content-length'] = String(body.length)
   }
 
-  const r = await fetch(GATEWAY + '/iuap-api-gateway/' + TENANT + path + url.search, {
+  const r = await fetch(GATEWAY + '/iuap-api-gateway/' + TENANT + gatewayPath(path) + url.search, {
     method: req.method,
     headers,
     body,

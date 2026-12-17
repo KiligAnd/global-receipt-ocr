@@ -11,13 +11,17 @@ import {
   toMinor,
   tripToView,
 } from './contract'
+import { ownerStorage, withOwnerParam } from '@/utils/owner'
 
 const TOKEN_KEY = 'ocr_token'
 const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
 // ERP 模式：票据、行程、清单都走 BIP 网关（本地由 BFF 代管令牌）
 export const ERP_MODE = import.meta.env.VITE_ERP_MODE === '1'
+const OWNER_PATH_RE = /^\/api\/(receipts|trips|lists|files)([/?]|$)/
+const OWNER_MOBILE = String(import.meta.env.VITE_OWNER_MOBILE || '').trim()
 
 let currencyDigits = null
+let ownerPromise = null
 
 // 金额精度取 BIP 币种表，取不到时按 contract 内置表兜底
 async function ensureCurrencyDigits() {
@@ -48,7 +52,43 @@ function notInErp() {
   throw new Error('该功能尚未接入测试环境接口')
 }
 
+function configuredMobile() {
+  return OWNER_MOBILE || ownerStorage.getMobile()
+}
+
+async function ensureOwnerId() {
+  if (!ERP_MODE) return ''
+  const mobile = configuredMobile()
+  const cached = ownerStorage.get()
+  const cachedMobile = ownerStorage.getMobile()
+  if (cached && (!mobile || !cachedMobile || cachedMobile === mobile)) return cached
+  if (cached) ownerStorage.clearOwner()
+  if (ownerPromise) return ownerPromise
+  ownerPromise = (async () => {
+    if (!mobile) throw new Error('未配置测试手机号：请在 .env.local 设置 VITE_OWNER_MOBILE')
+    const d = await request('/api/users/by-mobile', { method: 'POST', body: { mobile } })
+    const ownerId = d?.ownerId
+    if (!ownerId) throw new Error('用户信息接口未返回 ownerId，请确认后端版本已部署')
+    ownerStorage.set(ownerId)
+    ownerStorage.setMobile(mobile)
+    ownerStorage.setProfile(d)
+    return ownerId
+  })().finally(() => {
+    ownerPromise = null
+  })
+  return ownerPromise
+}
+
+function appendOwner(path, ownerId) {
+  if (!ownerId || /[?&]ownerId=/.test(path)) return path
+  return `${path}${path.includes('?') ? '&' : '?'}ownerId=${encodeURIComponent(ownerId)}`
+}
+
 async function request(path, { method = 'GET', body, timeout, ifMatch } = {}) {
+  let target = path
+  if (ERP_MODE && OWNER_PATH_RE.test(path)) {
+    target = appendOwner(path, await ensureOwnerId())
+  }
   const ctrl = new AbortController()
   const timer = timeout ? setTimeout(() => ctrl.abort(), timeout) : null
   const token = authStorage.get()
@@ -60,7 +100,7 @@ async function request(path, { method = 'GET', body, timeout, ifMatch } = {}) {
   if (ifMatch != null) headers['If-Match'] = String(ifMatch)
   let res
   try {
-    res = await fetch(`${API_BASE}${path}`, {
+    res = await fetch(`${API_BASE}${target}`, {
       method,
       headers,
       body: body ? (isFormData ? body : JSON.stringify(body)) : undefined,
@@ -83,7 +123,9 @@ async function request(path, { method = 'GET', body, timeout, ifMatch } = {}) {
   }
   if (!res.ok || !json || json.success === false) {
     // 带上业务错误码与附加数据，页面据此决定是提示还是弹重复票据对比
-    throw normalizeApiError(json, res.status)
+    const err = normalizeApiError(json, res.status)
+    if (err.code === 'OWNER_INVALID') ownerStorage.clearOwner()
+    throw err
   }
   return json.data
 }
@@ -269,7 +311,7 @@ export const api = {
     ERP_MODE ? notInErp() : request(`/api/lists/${id}/withdraw-bip`, { method: 'POST', body: {}, timeout: 120000 }),
   getListBip: (id) => (ERP_MODE ? notInErp() : request(`/api/lists/${id}/bip`)),
   // 导出由浏览器直接下载（服务端生成 Excel，文件名固定为清单编号，重复导出覆盖）
-  listExportUrl: (id) => `/api/lists/${id}/export`,
+  listExportUrl: (id) => withOwnerParam(`/api/lists/${id}/export`),
 
   // ===== 本地BFF：行程 =====
   listTrips: async () => {
@@ -334,6 +376,7 @@ export const api = {
   metaReimburseTypes: () => request('/api/meta/reimburse-types'),
   metaCurrencies: () => request('/api/meta/currencies'),
   metaCountries: () => request('/api/meta/countries'),
+  lookupUserByMobile: (mobile) => request('/api/users/by-mobile', { method: 'POST', body: { mobile } }),
 
   // 上传：file 为 File/Blob，country 必填（后端据此关联币种与提示词）
   uploadReceipt: async (file, { country, fileName = 'receipt.jpg', requestId } = {}) => {
