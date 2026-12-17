@@ -47,8 +47,39 @@ export function fmtRmb(n) {
   return '¥' + Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
+export function parseTs(value) {
+  if (value == null || value === '') return null
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value
+  if (typeof value === 'number') {
+    const d = new Date(value)
+    return Number.isNaN(d.getTime()) ? null : d
+  }
+  const text = String(value).trim()
+  if (!text) return null
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+  if (dateOnly) {
+    return new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]))
+  }
+  if (/^\d+$/.test(text)) {
+    const num = Number(text)
+    const ms = text.length <= 10 ? num * 1000 : num
+    const d = new Date(ms)
+    return Number.isNaN(d.getTime()) ? null : d
+  }
+  const normalized = text.includes(' ') && !text.includes('T') ? text.replace(' ', 'T') : text
+  const d = new Date(normalized)
+  return Number.isNaN(d.getTime()) ? null : d
+}
+
 export function fmtTs(ts) {
-  if (!ts) return '—'
-  const d = new Date(Number(ts))
+  const d = parseTs(ts)
+  if (!d) return '—'
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+export function fmtDateTime(ts) {
+  const d = parseTs(ts)
+  if (!d) return '—'
+  const p = (n) => String(n).padStart(2, '0')
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }

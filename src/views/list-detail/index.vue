@@ -269,12 +269,9 @@ async function removeList() {
           <div>🏷️ 报销类型：{{ bizLabel }}</div>
           <div v-if="list.projectNo">🔖 项目或课题号：{{ list.projectNo }}</div>
           <div v-if="list.trips && list.trips.length">🧳 来源行程：{{ list.trips.map(t => t.title).join('、') }}</div>
-          <div>📅 创建日期：{{ fmtTs(list.createdAt) }}</div>
-          <div v-if="!isMulti">🧾 票据张数：{{ list.items.length }}张　汇率：{{ list.rate }}</div>
-          <div v-else>🧾 票据张数：{{ list.items.length }}张　汇率：按每张票据当天汇率折算</div>
           <div>📅 创建日期：{{ fmtTs(list.createdAt) }}　打印日期：{{ fmtTs(list.printedAt) }}</div>
           <div>
-            🧾 票据张数：{{ list.items.length }}张　汇率：{{ list.rate }}
+            🧾 票据张数：{{ list.items.length }}张　汇率：{{ isMulti ? '按每张票据当天汇率折算' : list.rate }}
             <template v-if="ERP_MODE">　人民币合计：{{ fmtRmb(erpRmbTotal) }}</template>
           </div>
           <div v-if="list.pushStatus === 'pushed'" style="color:var(--primary)">

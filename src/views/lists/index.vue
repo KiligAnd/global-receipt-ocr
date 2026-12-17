@@ -8,6 +8,7 @@ import { useConsumptionTypeStore } from '@/stores/consumptionType'
 import { api, ERP_MODE } from '@/services/api'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import FloatAddButton from '@/components/common/FloatAddButton.vue'
+import { fmtDateTime, parseTs } from '@/utils/format'
 
 const router = useRouter()
 const listStore = useExpenseListStore()
@@ -178,8 +179,8 @@ function confirmDay({ selectedValues }) {
 
 // 时间戳 → 本地日期（用于和日期区间比较）
 function localDate(ts) {
-  const d = new Date(Number(ts))
-  if (Number.isNaN(d.getTime())) return ''
+  const d = parseTs(ts)
+  if (!d) return ''
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
@@ -195,8 +196,9 @@ const filtered = computed(() => {
 
     if (currency.value && l.currency !== currency.value) return false
     if (bizFilter.value !== 'all' && (l.bizType || 'TRAVEL') !== bizFilter.value) return false
-    if (dateFrom.value && localDate(l.createdAt) < dateFrom.value) return false
-    if (dateTo.value && localDate(l.createdAt) > dateTo.value) return false
+    const created = localDate(l.createdAt)
+    if (dateFrom.value && created && created < dateFrom.value) return false
+    if (dateTo.value && created && created > dateTo.value) return false
 
     if (kw) {
       const text = `${l.num || ''} ${l.title || ''}`.toLowerCase()
@@ -236,14 +238,6 @@ function cardTime(l) {
     ? l.createdAt
     : (l.reviewedAt || l.submittedAt || l.updatedAt || l.createdAt)
   return fmtDateTime(ts)
-}
-
-function fmtDateTime(ts) {
-  if (!ts) return '—'
-  const d = new Date(Number(ts))
-  if (Number.isNaN(d.getTime())) return '—'
-  const p = (n) => String(n).padStart(2, '0')
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
 const tripNames = (l) => (l.trips || []).map((t) => t.title).join('、')

@@ -11,7 +11,7 @@ const GATEWAY = (process.env.BIP_GATEWAY || 'https://test-bip.cei1958.com').repl
 const TENANT = process.env.BIP_TENANT || ''
 const APP_KEY = process.env.BIP_APP_KEY || ''
 const APP_SECRET = process.env.BIP_APP_SECRET || ''
-const USER_TOKEN = process.env.BIP_USER_TOKEN || ''
+const USER_TOKEN = (process.env.BIP_USER_TOKEN || '').trim()
 const TOKEN_URL = (process.env.BIP_TOKEN_URL || '').trim()
 const TIMEOUT = Number(process.env.BIP_TIMEOUT || 60000)
 
@@ -94,6 +94,39 @@ async function appToken() {
   return TOKEN_URL ? tokenByApi() : tokenBySelfApp()
 }
 
+function normalizeUserToken(value) {
+  const raw = String(value || '').trim()
+  if (!raw) return ''
+  return raw.replace(/^Bearer\s+/i, '').trim()
+}
+
+function cookieValue(req, name) {
+  const raw = req.header('cookie') || ''
+  for (const part of raw.split(';')) {
+    const eq = part.indexOf('=')
+    if (eq < 0) continue
+    if (part.slice(0, eq).trim() !== name) continue
+    const value = part.slice(eq + 1).trim()
+    try {
+      return decodeURIComponent(value)
+    } catch {
+      return value
+    }
+  }
+  return ''
+}
+
+// 用户令牌优先取当前请求：Header → Query → Cookie，取不到再回退本地环境变量
+function userTokenOf(req) {
+  const fromHeader = normalizeUserToken(req.header('yht_access_token') || req.header('x-yht-access-token'))
+  if (fromHeader) return fromHeader
+  const fromQuery = normalizeUserToken(req.query?.yht_access_token)
+  if (fromQuery) return fromQuery
+  const fromCookie = normalizeUserToken(cookieValue(req, 'yht_access_token'))
+  if (fromCookie) return fromCookie
+  return normalizeUserToken(USER_TOKEN)
+}
+
 // 网关按路径文本判重，编辑接口对外加 /update 后缀
 function targetPath(method, pathname) {
   if (method === 'PUT' && /^\/api\/receipts\/[^/]+$/.test(pathname)) return pathname + '/update'
@@ -129,7 +162,9 @@ async function forward(req, res) {
   const url = new URL(req.originalUrl, 'http://local')
   const path = targetPath(req.method, url.pathname)
   url.searchParams.set('access_token', await appToken())
-  if (USER_TOKEN) url.searchParams.set('yht_access_token', USER_TOKEN)
+  const userToken = userTokenOf(req)
+  if (userToken) url.searchParams.set('yht_access_token', userToken)
+  else url.searchParams.delete('yht_access_token')
 
   const headers = { host: new URL(GATEWAY).host }
   const contentType = req.header('content-type')
