@@ -32,6 +32,11 @@ onMounted(async () => {
   }
 })
 
+const steps = [
+  { no: 1, label: '筛选票据' },
+  { no: 2, label: '选择票据' },
+  { no: 3, label: '编辑清单' },
+]
 const step = ref(1)
 const countryPickerShow = ref(false)
 
@@ -117,6 +122,19 @@ function toggleType(key) {
   i >= 0 ? arr.splice(i, 1) : arr.push(key)
 }
 
+const typeOptions = computed(() => typeStore.optionsOfBiz(bizType.value))
+const allTypesSelected = computed(() =>
+  typeOptions.value.length > 0 && typeOptions.value.every((t) => filters.value.types.includes(t.value))
+)
+
+function selectAllTypes() {
+  filters.value.types = typeOptions.value.map((t) => t.value)
+}
+
+function resetTypes() {
+  filters.value.types = []
+}
+
 // 候选票据：已确认可勾选；已使用置灰演示锁定（BR-202/BR-402）；关联行程时行程票据置顶
 const candidates = computed(() => {
   const ids = new Set(selectedTripIds.value)
@@ -162,12 +180,31 @@ function goStep2() {
   step.value = 2
 }
 
+function canSelect(r) {
+  return r.status !== 'used' && !(r.tripId && !inSelectedTrip(r))
+}
+
+const selectableIds = computed(() =>
+  candidates.value.filter(canSelect).map((r) => r.id)
+)
+
+const allSelectableSelected = computed(() =>
+  selectableIds.value.length > 0 && selectableIds.value.every((id) => selectedIds.value.includes(id))
+)
+
 function toggleSelect(r) {
-  if (r.status === 'used') return
-  // 已归「所选之外」行程的票据不可勾选（防不同行程发票混入同一清单）
-  if (r.tripId && !selectedTripIds.value.includes(r.tripId)) return
+  if (!canSelect(r)) return
   const i = selectedIds.value.indexOf(r.id)
   i >= 0 ? selectedIds.value.splice(i, 1) : selectedIds.value.push(r.id)
+}
+
+function toggleSelectAll() {
+  if (!selectableIds.value.length) return
+  if (allSelectableSelected.value) {
+    selectedIds.value = selectedIds.value.filter((id) => !selectableIds.value.includes(id))
+  } else {
+    selectedIds.value = Array.from(new Set([...selectedIds.value, ...selectableIds.value]))
+  }
 }
 
 const selectedForeignTotal = computed(() =>
@@ -243,6 +280,11 @@ function goBack() {
   if (step.value > 1) step.value--
   else router.back()
 }
+
+function goToStep(target) {
+  if (target >= step.value) return
+  step.value = target
+}
 </script>
 
 <template>
@@ -253,11 +295,25 @@ function goBack() {
     </div>
 
     <div class="page-body">
+      <div class="wizard-steps" aria-label="创建费用清单步骤">
+        <template v-for="(s, idx) in steps" :key="s.no">
+          <button
+            type="button"
+            class="wizard-step"
+            :class="{ done: step > s.no, current: step === s.no }"
+            :disabled="s.no >= step"
+            :aria-current="step === s.no ? 'step' : undefined"
+            @click="goToStep(s.no)"
+          >
+            <span class="wizard-dot">{{ step > s.no ? '✓' : s.no }}</span>
+            <span>{{ s.label }}</span>
+          </button>
+          <span v-if="idx < steps.length - 1" class="wizard-line" :class="{ done: step > s.no }"></span>
+        </template>
+      </div>
+
       <!-- 第一步：筛选票据 -->
       <template v-if="step === 1">
-        <div class="step-section">
-          <div class="step-header"><span class="step-num">1</span>筛选票据</div>
-        </div>
         <!-- 报销类型：决定哪些消费类型可以进这张清单 -->
         <div class="card" style="margin-bottom:10px">
           <label class="form-label">报销类型</label>
@@ -302,10 +358,25 @@ function goBack() {
             </div>
           </div>
           <div class="form-group" style="margin-bottom:0">
-            <label class="form-label">消费类型（多选）</label>
+            <div class="type-head">
+              <label class="form-label">消费类型（多选）</label>
+              <div class="type-actions">
+                <span class="type-selected">{{ filters.types.length ? `已选 ${filters.types.length} 项` : '全部类型' }}</span>
+                <button
+                  class="inline-action" type="button"
+                  :disabled="!typeOptions.length || allTypesSelected"
+                  @click="selectAllTypes"
+                >全选</button>
+                <button
+                  class="inline-action" type="button"
+                  :disabled="!filters.types.length"
+                  @click="resetTypes"
+                >重置</button>
+              </div>
+            </div>
             <div class="type-tabs">
               <button
-                v-for="t in typeStore.optionsOfBiz(bizType)" :key="t.value" type="button"
+                v-for="t in typeOptions" :key="t.value" type="button"
                 class="type-tab" :class="{ active: filters.types.includes(t.value) }"
                 @click="toggleType(t.value)"
               >{{ t.label }}</button>
@@ -321,19 +392,25 @@ function goBack() {
 
       <!-- 第二步：选择票据 -->
       <template v-if="step === 2">
-        <div class="step-section">
-          <div class="step-header"><span class="step-num done">✓</span>筛选票据 · {{ cur.flag }} {{ cur.name }}</div>
-          <div class="step-header"><span class="step-num">2</span>选择票据</div>
+        <div class="select-toolbar">
+          <span class="select-count">
+            {{ cur.flag }} {{ cur.name }} · 已选 <strong>{{ selectedIds.length }}</strong> / 可选 {{ selectableIds.length }}
+          </span>
+          <button
+            class="inline-action" type="button"
+            :disabled="!selectableIds.length"
+            @click="toggleSelectAll"
+          >{{ allSelectableSelected ? '取消全选' : '全选可用' }}</button>
         </div>
         <div class="card" style="padding:4px 0">
           <label
             v-for="r in candidates" :key="r.id"
-            class="check-row" :class="{ used: r.status === 'used' || (r.tripId && !inSelectedTrip(r)) }"
+            class="check-row" :class="{ used: !canSelect(r) }"
           >
             <input
               type="checkbox"
               :checked="selectedIds.includes(r.id)"
-              :disabled="r.status === 'used' || (r.tripId && !inSelectedTrip(r))"
+              :disabled="!canSelect(r)"
               @change="toggleSelect(r)"
             >
             <div style="flex:1;min-width:0">
@@ -364,11 +441,6 @@ function goBack() {
 
       <!-- 第三步：编辑清单 -->
       <template v-if="step === 3">
-        <div class="step-section">
-          <div class="step-header"><span class="step-num done">✓</span>选择票据 · {{ items.length }}张</div>
-          <div class="step-header"><span class="step-num">3</span>编辑清单</div>
-        </div>
-
         <div class="card">
           <label class="form-label">清单标题</label>
           <input v-model="title" class="form-input" placeholder="如：2026年9月德国出差报销">
@@ -440,6 +512,87 @@ function goBack() {
 </template>
 
 <style scoped>
+/* 三步进度条 */
+.wizard-steps { display: flex; align-items: center; padding: 2px 2px 0; }
+.wizard-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-tertiary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: default;
+}
+.wizard-step:disabled { opacity: 1; }
+.wizard-step.done { color: var(--text-secondary); cursor: pointer; }
+.wizard-step.current { color: var(--text); font-weight: 600; }
+.wizard-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border);
+  background: var(--bg);
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+.wizard-step.done .wizard-dot { background: var(--success); border-color: var(--success); color: #fff; }
+.wizard-step.current .wizard-dot {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(47, 107, 255, 0.25);
+}
+.wizard-line {
+  flex: 1;
+  min-width: 12px;
+  height: 2px;
+  margin: 0 7px;
+  border-radius: 2px;
+  background: var(--border);
+}
+.wizard-line.done { background: var(--success); }
+
+/* 消费类型快捷操作 */
+.type-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.type-head .form-label { margin-bottom: 0; }
+.type-actions { display: flex; align-items: center; gap: 8px; }
+.type-selected { font-size: 11px; color: var(--text-tertiary); white-space: nowrap; }
+.inline-action {
+  border: none;
+  background: none;
+  padding: 4px 0;
+  color: var(--primary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.inline-action:disabled { color: var(--text-tertiary); cursor: default; }
+
+/* 第二步选择票据工具栏 */
+.select-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 0 2px 2px;
+}
+.select-count { font-size: 12px; color: var(--text-secondary); }
+.select-count strong { color: var(--primary); font-weight: 600; }
+
 /* 行程多选弹层 */
 .trip-sheet { padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); }
 .ts-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
