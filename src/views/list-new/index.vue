@@ -11,6 +11,7 @@ import { useReceiptStore } from '@/stores/receipt'
 import { useExpenseListStore } from '@/stores/expenseList'
 import { useTripStore } from '@/stores/trip'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
+import { ERP_MODE } from '@/services/api'
 
 const route = useRoute()
 const router = useRouter()
@@ -68,6 +69,11 @@ function openTripSheet() {
   tripSheetShow.value = true
 }
 function toggleDraftTrip(id) {
+  // ERP 创建清单只接收一个来源行程，这里按单选处理；本地模式保留多选
+  if (ERP_MODE) {
+    draftTripIds.value = [id]
+    return
+  }
   const i = draftTripIds.value.indexOf(id)
   i >= 0 ? draftTripIds.value.splice(i, 1) : draftTripIds.value.push(id)
 }
@@ -102,7 +108,6 @@ const cur = computed(() => COUNTRIES[filters.value.country] || null)
 
 // 报销类型：差旅费 TRAVEL（多币种、票据级汇率）/ 材料费 PRIVATE（单币种）
 const bizType = ref('TRAVEL')
-const projectNo = ref('')
 const isTravel = computed(() => bizType.value === 'TRAVEL')
 
 // 下拉框里展示已选消费类型的名称，未选择时显示占位文案
@@ -122,7 +127,6 @@ function changeBizType(next) {
   filters.value.types = []
   selectedIds.value = []
   items.value = []
-  projectNo.value = ''
 }
 
 // 单张票的折算汇率：只用票据确认时存下的汇率（本地台账已下线）
@@ -130,26 +134,9 @@ function rateOf(receipt) {
   return receipt.rate ?? null
 }
 
-function toggleType(key) {
-  const arr = filters.value.types
-  const i = arr.indexOf(key)
-  i >= 0 ? arr.splice(i, 1) : arr.push(key)
-}
-
 const typeOptions = computed(() => typeStore.optionsOfBiz(bizType.value))
-const allTypesSelected = computed(() =>
-  typeOptions.value.length > 0 && typeOptions.value.every((t) => filters.value.types.includes(t.value))
-)
 
-function selectAllTypes() {
-  filters.value.types = typeOptions.value.map((t) => t.value)
-}
-
-function resetTypes() {
-  filters.value.types = []
-}
-
-// 候选票据：已确认可勾选；已使用置灰演示锁定（BR-202/BR-402）；关联行程时行程票据置顶
+// 候选票据：已确认可勾选；已使用票据置灰并排在底部；关联行程时行程票据置顶
 const candidates = computed(() => {
   const ids = new Set(selectedTripIds.value)
   const hasTrip = ids.size > 0
@@ -175,6 +162,11 @@ const candidates = computed(() => {
       return matchManual
     })
     .sort((a, b) => {
+      // 已使用票据统一放到底部，避免和可勾选票据混在一起
+      const ua = a.status === 'used' ? 1 : 0
+      const ub = b.status === 'used' ? 1 : 0
+      if (ua !== ub) return ua - ub
+
       const ta = hasTrip && a.tripId && ids.has(a.tripId) ? 1 : 0
       const tb = hasTrip && b.tripId && ids.has(b.tripId) ? 1 : 0
       if (ta !== tb) return tb - ta
@@ -272,11 +264,13 @@ function buildPayload() {
     title: title.value.trim(),
     // 报销类型决定可入单的消费类型与导出模板；差旅费多币种，不传清单币种与汇率
     bizType: bizType.value,
-    projectNo: bizType.value === 'PRIVATE' ? projectNo.value.trim() : null,
     currency: bizType.value === 'PRIVATE' ? currencyOf(filters.value.country) : undefined,
     country: filters.value.country,
-    tripIds: selectedTripIds.value.length ? selectedTripIds.value : null, // 来源行程（多选，追溯展示）
-    items: items.value.map(({ receiptId, rate, rmb, remark }) => ({ receiptId, rate, rmb, remark })),
+    tripIds: selectedTripIds.value.length ? selectedTripIds.value : null, // 来源行程；ERP 只取第一个
+    // ERP 创建接口只收票据 ID，逐票备注不提交；本地模式保留备注
+    items: items.value.map(({ receiptId, rate, rmb, remark }) => (
+      ERP_MODE ? { receiptId, rate, rmb } : { receiptId, rate, rmb, remark }
+    )),
   }
 }
 
@@ -341,14 +335,10 @@ function goToStep(target) {
               @click="changeBizType(b.code)"
             >{{ b.name }}</button>
           </div>
-          <div v-if="!isTravel" class="form-group" style="margin:10px 0 0">
-            <label class="form-label">项目或课题号（清单默认值，票据可覆盖）</label>
-            <input v-model="projectNo" class="form-input" placeholder="如：PGTP2024000022K">
-          </div>
         </div>
         <div class="card" style="margin-bottom:10px">
           <div class="form-group" style="margin-bottom:0">
-            <label class="form-label">关联行程（可多选，确定后自动带出国家/日期并进入下一步）</label>
+            <label class="form-label">关联行程（{{ ERP_MODE ? '单选' : '可多选' }}，确定后自动带出国家/日期并进入下一步）</label>
             <input
               class="form-input" readonly
               :value="tripSummary"
@@ -377,29 +367,6 @@ function goToStep(target) {
             </div>
           </div>
           <div class="form-group" style="margin-bottom:0">
-            <div class="type-head">
-              <label class="form-label">消费类型（多选）</label>
-              <div class="type-actions">
-                <span class="type-selected">{{ filters.types.length ? `已选 ${filters.types.length} 项` : '全部类型' }}</span>
-                <button
-                  class="inline-action" type="button"
-                  :disabled="!typeOptions.length || allTypesSelected"
-                  @click="selectAllTypes"
-                >全选</button>
-                <button
-                  class="inline-action" type="button"
-                  :disabled="!filters.types.length"
-                  @click="resetTypes"
-                >重置</button>
-              </div>
-            </div>
-            <div class="type-tabs">
-              <button
-                v-for="t in typeOptions" :key="t.value" type="button"
-                class="type-tab" :class="{ active: filters.types.includes(t.value) }"
-                @click="toggleType(t.value)"
-              >{{ t.label }}</button>
-            </div>
             <label class="form-label">消费类型（可多选）</label>
             <input
               class="form-input"
@@ -419,12 +386,9 @@ function goToStep(target) {
 
       <!-- 第二步：选择票据 -->
       <template v-if="step === 2">
-        <div class="step-section">
-          <div class="step-header"><span class="step-num done">✓</span>筛选票据 · {{ cur ? `${cur.flag} ${cur.name}` : '未选择国家' }}</div>
-          <div class="step-header"><span class="step-num">2</span>选择票据</div>
         <div class="select-toolbar">
           <span class="select-count">
-            {{ cur.flag }} {{ cur.name }} · 已选 <strong>{{ selectedIds.length }}</strong> / 可选 {{ selectableIds.length }}
+            {{ cur ? `${cur.flag} ${cur.name}` : '未选择国家' }} · 已选 <strong>{{ selectedIds.length }}</strong> / 可选 {{ selectableIds.length }}
           </span>
           <button
             class="inline-action" type="button"
@@ -449,7 +413,9 @@ function goToStep(target) {
                 {{ r.date }} · {{ r.num }}
                 <span v-if="inSelectedTrip(r)" class="badge badge-primary" style="margin-left:2px">本行程</span>
                 <span v-else-if="r.tripId" class="badge badge-gray" style="margin-left:2px">已归行程</span>
-                <span v-if="r.status === 'used'" style="color:var(--danger)">已用于 {{ r.usedIn }}，不可重复报销</span>
+                <span v-if="r.status === 'used'" style="color:var(--danger)">
+                  已使用{{ r.usedIn ? `于 ${r.usedIn}` : '' }}，不可重复报销
+                </span>
               </div>
             </div>
             <!-- 差旅费按票据自己的币种显示，材料费清单是单币种，沿用清单国家币种 -->
@@ -479,7 +445,7 @@ function goToStep(target) {
         <div class="biz-table-wrap">
           <table class="biz-table">
             <thead>
-              <tr><th>日期</th><th>明细</th><th>总价</th><th>汇率</th><th>人民币</th><th>备注</th></tr>
+              <tr><th>日期</th><th>明细</th><th>总价</th><th>汇率</th><th>人民币</th><th v-if="!ERP_MODE">备注</th></tr>
             </thead>
             <tbody>
               <tr v-for="it in items" :key="it.receiptId">
@@ -488,18 +454,19 @@ function goToStep(target) {
                 <td class="tnum">{{ isTravel ? fmtMoney(it.totalPrice, it.currency) : fmtForeign(it.totalPrice, filters.country) }}</td>
                 <td class="tnum">{{ it.rate ?? '—' }}</td>
                 <td class="tnum" style="color:var(--primary);font-weight:600">{{ it.rate ? fmtRmb(it.rmb) : '—' }}</td>
-                <td><input v-model="it.remark" type="text" placeholder="备注"></td>
+                <td v-if="!ERP_MODE"><input v-model="it.remark" type="text" placeholder="备注"></td>
               </tr>
               <tr class="total-row">
                 <td colspan="2">合计</td>
                 <td class="tnum">{{ isTravel ? '多币种' : fmtForeign(foreignTotal, filters.country) }}</td>
                 <td></td>
                 <td class="tnum" style="color:var(--primary)">{{ fmtRmb(rmbTotal) }}</td>
-                <td></td>
+                <td v-if="!ERP_MODE"></td>
               </tr>
             </tbody>
           </table>
         </div>
+        <div v-if="ERP_MODE" class="form-hint">ERP 创建接口只接收票据，逐票备注暂不支持</div>
 
         <div class="fixed-bottom-bar">
           <div style="font-size:13px">
@@ -516,20 +483,24 @@ function goToStep(target) {
     <ExpenseTypePicker
       v-model:show="typePickerShow"
       v-model="filters.types"
-      :options="typeStore.optionsOfBiz(bizType)"
+      :options="typeOptions"
     />
 
     <!-- 关联行程多选 -->
     <van-popup v-model:show="tripSheetShow" position="bottom" round style="max-width:420px;left:50%;transform:translateX(-50%)">
       <div class="trip-sheet">
         <div class="ts-head">
-          <span class="ts-title">选择行程（可多选）</span>
+          <span class="ts-title">选择行程（{{ ERP_MODE ? '单选' : '可多选' }}）</span>
           <button class="ts-close" type="button" @click="tripSheetShow = false">✕</button>
         </div>
         <div v-if="!tripStore.trips.length" class="ts-empty">暂无行程，请先在「我的行程」创建</div>
         <div v-else class="ts-list">
           <label v-for="t in tripStore.trips" :key="t.id" class="check-row">
-            <input type="checkbox" :checked="draftTripIds.includes(t.id)" @change="toggleDraftTrip(t.id)">
+            <input
+              :type="ERP_MODE ? 'radio' : 'checkbox'"
+              :checked="draftTripIds.includes(t.id)"
+              @change="toggleDraftTrip(t.id)"
+            >
             <div style="flex:1;min-width:0">
               <div style="font-size:14px;font-weight:500">{{ t.title }}</div>
               <div style="font-size:11px;color:var(--text-secondary)">{{ t.num }} · {{ t.count }}张</div>
@@ -598,11 +569,7 @@ function goToStep(target) {
 }
 .wizard-line.done { background: var(--success); }
 
-/* 消费类型快捷操作 */
-.type-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
-.type-head .form-label { margin-bottom: 0; }
-.type-actions { display: flex; align-items: center; gap: 8px; }
-.type-selected { font-size: 11px; color: var(--text-tertiary); white-space: nowrap; }
+/* 行内文字按钮（选择票据工具栏） */
 .inline-action {
   border: none;
   background: none;
@@ -615,6 +582,13 @@ function goToStep(target) {
   white-space: nowrap;
 }
 .inline-action:disabled { color: var(--text-tertiary); cursor: default; }
+
+/* 表单说明文字 */
+.form-hint {
+  padding: 6px 2px 0;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
 
 /* 第二步选择票据工具栏 */
 .select-toolbar {

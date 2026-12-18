@@ -1,9 +1,9 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { showToast, showConfirmDialog } from 'vant'
 import { COUNTRIES } from '@/config/countries'
-import { fmtForeign, fmtRmb, fmtMoney, fmtTs } from '@/utils/format'
+import { fmtRmb, fmtMoney, fmtTs } from '@/utils/format'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
 import { api, ERP_MODE } from '@/services/api'
 import { REIMBURSE_TYPES } from '@/services/contract'
@@ -34,6 +34,11 @@ onMounted(async () => {
   // 报销类型字典只用来显示名称，失败时用本地兜底，不阻塞详情
   typeStore.fetchTypes()
   await load()
+  // 从列表卡片点“打印”进入时，等页面渲染完成后直接调起打印
+  if (route.query.print === '1' && list.value) {
+    await nextTick()
+    confirmPrint()
+  }
 })
 
 async function load() {
@@ -53,7 +58,7 @@ async function pushBip() {
   try {
     await showConfirmDialog({
       title: '推送 BIP？',
-      message: `将为清单内 ${list.value.itemCount} 张票据生成账单，并生成 1 张${bipName.value}。推送成功后票据将锁定为已使用。`,
+      message: `将为清单内 ${list.value.itemCount} 张票据生成账单，并生成 1 张${bipName.value}。推送成功后生成 BIP 账单与报销单。`,
       confirmButtonText: '推送',
       cancelButtonText: '取消',
     })
@@ -174,8 +179,6 @@ async function pushToBip() {
   }
 }
 
-// 差旅费清单固定是多币种：清单本身没有汇率，汇率跟着每张票走
-const isMulti = computed(() => list.value?.currency === 'MULTI')
 const bizLabel = computed(() => typeStore.bizLabelOf(list.value?.bizType))
 
 // 报账辅助信息：材料费显示项目或课题号，差旅费显示主要人员
@@ -190,26 +193,14 @@ const bipName = computed(() => {
   return typeStore.bizTypes.find((b) => b.code === biz)?.bipName || '差旅费用报销单'
 })
 
-// 明细金额：单币种沿用国家符号，多币种按票据自己的币种显示
-function itemMoney(item) {
-  if (isMulti.value) return fmtMoney(item.totalPrice, item.currency)
-  return fmtForeign(item.totalPrice, list.value.country)
-}
+// 明细里的辅助信息由 assistText 统一处理，不再单独维护金额与辅助信息函数
 
-// 明细里的辅助信息：主要人员与项目或课题号按票填写，有就显示一行
-function itemExtra(item) {
-  const rows = []
-  if (item.participants) rows.push(`👤 ${item.participants}`)
-  if (item.projectNo) rows.push(`🔖 ${item.projectNo}`)
-  return rows
-}
-
-// 提交审核：提交后由财务审核，通过才锁票
+// 提交审核：提交后票据立即锁定，财务只做审核
 async function submitReview() {
   try {
     await showConfirmDialog({
       title: '提交审核？',
-      message: '提交后清单进入待审核，财务审核通过后票据才会锁定为已使用。',
+      message: '提交后清单进入待审核，关联票据立即锁定为已使用。',
       confirmButtonText: '提交审核',
       cancelButtonText: '取消',
     })
@@ -242,15 +233,8 @@ async function recallReview() {
   }
 }
 
-// 打印：只记录打印时间，不再锁票
-async function confirmPrint() {
-  try {
-    // 接口存在时记录打印时间，缺失或失败都不影响打印
-    const updated = await api.printList?.(list.value.id)
-    if (updated) list.value = updated
-  } catch {
-    // 忽略记录失败
-  }
+// 打印：仅调用浏览器打印；BIP 清单没有打印状态接口，不做落库
+function confirmPrint() {
   window.print()
 }
 
@@ -307,11 +291,10 @@ async function removeList() {
         <div style="font-size:12px;color:var(--text-secondary);line-height:1.9">
           <!-- 短信息两列排布：一行两个；汇率不放在表头，因为每张票的汇率不同 -->
           <div class="ld-meta">
-            <div v-if="list.country && COUNTRIES[list.country]" class="ld-meta-cell"
-              :title="`${COUNTRIES[list.country].name}（${isMulti ? '多币种' : list.currency}）`">
-              🌍 出差国家：{{ COUNTRIES[list.country].flag }} {{ COUNTRIES[list.country].name }}（{{ isMulti ? '多币种' : list.currency }}）
+            <div v-if="list.country && COUNTRIES[list.country]" class="ld-meta-cell">
+              🌍 出差国家：{{ COUNTRIES[list.country].flag }} {{ COUNTRIES[list.country].name }}
             </div>
-            <div v-else class="ld-meta-cell">💱 币种：{{ isMulti ? '多币种' : list.currency }}</div>
+            <div v-else class="ld-meta-cell">🌍 出差国家：—</div>
             <div class="ld-meta-cell">🏷️ 报销类型：{{ bizLabel }}</div>
             <div class="ld-meta-cell">📅 创建日期：{{ fmtTs(list.createdAt) }}</div>
             <div class="ld-meta-cell">🧾 票据张数：{{ list.items.length }}张</div>
@@ -443,7 +426,7 @@ async function removeList() {
       </div>
 
       <div v-if="!ERP_MODE && list.status === 'approved' && list.pushStatus === 'not_pushed'" class="card no-print text-center text-secondary" style="padding:10px">
-        💡 审核通过：可推送 BIP 生成账单与报销单，推送后票据锁定为已使用
+        💡 审核通过：可推送 BIP 生成账单与报销单；票据在提交审核时已锁定
       </div>
       <div v-else-if="!ERP_MODE && list.pushStatus === 'pushed'" class="card no-print text-center text-secondary" style="padding:10px">
         💡 已推送 BIP：如需修改，先「收回 BIP」删除单据，再编辑重推
@@ -453,7 +436,7 @@ async function removeList() {
         💡 保存状态：票据已被本清单占用，但状态不变；删除清单即可释放
       </div>
       <div v-else-if="!ERP_MODE && list.status === 'pending_review'" class="card no-print text-center text-secondary" style="padding:10px">
-        💡 待审核：财务审核通过后票据才会锁定为已使用
+        💡 待审核：关联票据已锁定为已使用，等待财务审核
       </div>
       <div v-else-if="list.status === 'rejected'" class="card no-print text-center text-secondary" style="padding:10px">
         💡 已驳回：按驳回原因修改后可重新提交审核

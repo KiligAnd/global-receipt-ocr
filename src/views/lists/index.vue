@@ -260,7 +260,7 @@ async function submitList(l) {
   try {
     await showConfirmDialog({
       title: '提交审核？',
-      message: '提交后清单进入待审核，财务审核通过后票据才会锁定为已使用。',
+      message: '提交后清单进入待审核，关联票据立即锁定为已使用。',
       confirmButtonText: '提交',
       cancelButtonText: '取消',
     })
@@ -285,6 +285,11 @@ function exportList(l) {
 
 function openDetail(l) {
   router.push(`/list/${l.id}`)
+}
+
+// 打印：进入详情页后自动调起浏览器打印
+function printList(l) {
+  router.push({ path: `/list/${l.id}`, query: { print: '1' } })
 }
 </script>
 
@@ -373,6 +378,12 @@ function openDetail(l) {
             <button v-else-if="l.status === 'rejected'" class="lc-btn danger" type="button" @click.stop="openDetail(l)">去修改</button>
             <button v-else-if="l.status === 'pending_review'" class="lc-btn" type="button" @click.stop="openDetail(l)">查看进度</button>
             <button v-else-if="l.status === 'pushed'" class="lc-btn" type="button" @click.stop="openDetail(l)">查看单据</button>
+            <button
+              v-if="['draft', 'pending_review'].includes(l.status)"
+              class="lc-btn"
+              type="button"
+              @click.stop="printList(l)"
+            >打印</button>
           </span>
         </div>
       </div>
