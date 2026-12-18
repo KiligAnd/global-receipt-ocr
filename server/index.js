@@ -1,28 +1,18 @@
 // 服务入口
-// 职责：初始化数据库与迁移 → 挂载保留的本地接口 → 其余 /api 透传给产品后端
+// 职责：初始化本地数据库与保留接口；ERP 模式下由网关转发 BIP 业务接口
 
 import express from 'express'
 import { resolve } from 'node:path'
 import { loadEnv } from './env.js'
 import { initDb, db } from './db.js'
 import { resetDemo } from './seed.js'
-import { startQueue } from './queue.js'
-import batchesRouter from './routes/batches.js'
 import reviewsRouter from './routes/reviews.js'
-import ocrRouter from './routes/ocr.js'
 import metaRouter from './routes/meta.js'
-import { refreshConsumptionTypes } from './consumption-types.js'
-import { resumeBatchJobs } from './batch-poller.js'
 import erpGateway from './erp-gateway.js'
 
 loadEnv()
 const boot = initDb()
 if (boot.migrated) console.log('[db] 已完成 v1 → v2 数据迁移')
-startQueue()
-// 批量识别是异步任务：上次进程退出时未完成的 job 在这里续跑，不重复提交
-resumeBatchJobs().catch((e) => console.warn('[batch] 恢复未完成任务失败:', e?.message || e))
-// 启动时预热消费类型字典（失败不影响启动，走本地兜底）
-refreshConsumptionTypes(true)
 
 const app = express()
 // 批量上传 50 张压缩后的 base64，体积会到 20MB 以上，这里放宽上限
@@ -42,9 +32,7 @@ app.get('/api/health', (req, res) => {
   })
 })
 
-app.use('/api/batches', batchesRouter)
 app.use('/api/reviews', reviewsRouter)
-app.use('/api/ocr', ocrRouter)
 app.use('/api/meta', metaRouter)
 
 // 演示数据重置
@@ -57,34 +45,11 @@ app.post('/api/reset-demo', (req, res) => {
   }
 })
 
-// ===== 产品后端（8080）通用转发：非本地路由的 /api/** 透传 =====
-// 把 Java 的 {code,msg,data} 契约归一成 BFF 的 {success,data,error}
-const JAVA_BASE = process.env.JAVA_URL || 'http://localhost:8080'
-app.use('/api', async (req, res) => {
-  try {
-    const headers = { 'Content-Type': 'application/json' }
-    const auth = req.header('authorization')
-    if (auth) headers.Authorization = auth
-    const options = { method: req.method, headers }
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      options.body = JSON.stringify(req.body || {})
-    }
-    const r = await fetch(JAVA_BASE + req.originalUrl, options)
-    const text = await r.text()
-    let json = null
-    try { json = JSON.parse(text) } catch { /* 非 JSON 原样透传 */ }
-    if (json && json.code !== undefined) {
-      return res.status(r.status).json({
-        success: json.code === 200,
-        data: json.data ?? null,
-        error: json.code === 200 ? undefined : json.msg,
-      })
-    }
-    res.status(r.status).set('Content-Type', r.headers.get('content-type') || 'text/plain').send(text)
-  } catch (e) {
-    console.warn('[proxy] Java服务不可达:', e.message)
-    res.status(502).json({ success: false, error: '产品后端服务不可达，请确认8080已启动' })
-  }
+app.use('/api', (req, res) => {
+  res.status(404).json({
+    success: false,
+    error: { code: 'NOT_FOUND', message: '接口不存在或尚未接入' },
+  })
 })
 
 // 兜底错误处理：把请求体过大等异常变成结构化返回，避免前端拿到 HTML

@@ -7,6 +7,12 @@ import CountryPicker from '@/components/common/CountryPicker.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import { fmtRmb } from '@/utils/format'
 import { api, ERP_MODE } from '@/services/api'
+import {
+  isDuplicateInvoiceError,
+  isRequestIdConflict,
+  newRequestId,
+  receiptDraftToSavePayload,
+} from '@/services/contract'
 import { useReceiptStore } from '@/stores/receipt'
 import { useTripStore } from '@/stores/trip'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
@@ -20,6 +26,7 @@ const typeStore = useConsumptionTypeStore()
 // 票据详情统一走这个页面：
 // 从票据库点卡片带 id 进入时以该票为准；批量录入队列没有 id 时用队列当前票
 const id = computed(() => String(route.query.id || receiptStore.confirmId || ''))
+const isDraft = computed(() => !route.query.id && !receiptStore.confirmId && !!receiptStore.draft)
 const receipt = ref(null)
 
 const ocr = computed(() => receipt.value || {})
@@ -36,13 +43,26 @@ const storedView = computed(() => !!receipt.value && receipt.value.status !== 'p
 const readonly = computed(() => !!receipt.value && receipt.value.status !== 'pending' && !editing.value)
 const pageTitle = computed(() => (readonly.value ? '票据详情' : editing.value ? '修改票据' : '确认识别结果'))
 
-// 分段图集（首段为展示主图；多段时可点开横滑查看，顺序=拼接顺序）
-const segUrls = computed(() => {
+const sourceSegUrls = computed(() => {
   const r = receipt.value
-  if (Array.isArray(r?.imageUrls) && r.imageUrls.length) return r.imageUrls
+  if (Array.isArray(r?.imageUrls) && r.imageUrls.length) return r.imageUrls.filter(Boolean)
   return r?.imageUrl ? [r.imageUrl] : []
 })
-const firstUrl = computed(() => segUrls.value[0] || null)
+const segFallback = ref({})
+// 已保存票据优先走新原图接口，失败时回退详情接口里的旧图片地址
+const segUrls = computed(() => sourceSegUrls.value.map((url, index) => {
+  const r = receipt.value
+  if (r?.id && !r.draft && /^\/api\/files\//.test(url)) return api.receiptImageUrl(r.id, index + 1)
+  return url
+}))
+const segSrc = (index) => segFallback.value[index] || segUrls.value[index] || ''
+function onSegError(index) {
+  const fallback = sourceSegUrls.value[index]
+  if (fallback && fallback !== segUrls.value[index]) {
+    segFallback.value = { ...segFallback.value, [index]: fallback }
+  }
+}
+const firstUrl = computed(() => segFallback.value[0] || segUrls.value[0] || null)
 const showSegViewer = ref(false)
 
 // 可编辑表单：金额三列中的票级金额；purpose/remark 由业务员填写（接口恒为空）
@@ -67,8 +87,13 @@ const showTypePicker = ref(false)
 const showCountryPicker = ref(false)
 
 onMounted(async () => {
-  // 确认页也要用到消费类型名称，同样确保字典已加载
-  typeStore.fetchTypes()
+  // 先加载消费类型字典，保证新识别结果的 BIP 编码能映射成名称
+  await typeStore.fetchTypes()
+  if (isDraft.value) {
+    receipt.value = receiptStore.draft
+    applyDraft()
+    return
+  }
   if (!id.value) return router.replace('/receipt/new')
   if (!receiptStore.receipts.some((r) => r.id === id.value)) {
     await receiptStore.fetchReceipts()
@@ -641,6 +666,7 @@ async function reRecognize() {
 // 票据切换/刷新（批量推进下一张或重新识别后）：表单与明细重置为该张识别结果
 function applyDraft() {
   const r = ocr.value
+  segFallback.value = {}
   form.date = r.date || ''
   form.desc = r.desc || ''
   form.total = r.total ?? ''
@@ -652,7 +678,8 @@ function applyDraft() {
   form.country = r.country || ''
   // 消费类型：优先库里已落的中文名，其次识别建议，最后暂存值
   // 老数据存的是类别（material），转成该类别下第一个可选名称，保证下拉能匹配到选项
-  const candidate = r.expenseType || r.expenseTypeOcr || r.expenseTypeSelected
+  const exactName = typeStore.nameOfCode(r.expenseTypeCode) || r.expenseTypeName || ''
+  const candidate = exactName || r.expenseType || r.expenseTypeOcr || r.expenseTypeSelected
   form.expenseType = pickTypeName(candidate)
   // 报销类型放在消费类型之后算：库里已存的优先；老数据按消费类型映射；
   // “其他”且没存过就留空，等业务员手动选择
@@ -682,7 +709,68 @@ function applyDraft() {
   })
 }
 
-// 确认核算：更新已有票据（pending→confirmed，PUT /:id/confirm）
+async function checkConsumptionType() {
+  if (!ERP_MODE) return true
+  const code = typeStore.codeOf(form.expenseType)
+  if (!code || !form.bizType) return true
+  try {
+    const result = await api.checkConsumptionType(form.bizType, code)
+    if (result && result.valid === false) {
+      showToast(result.message || '当前消费类型不适用于所选报销类型')
+      return false
+    }
+  } catch (e) {
+    console.warn('[consumption-type-check] 校验接口不可用，继续保存', e?.message || e)
+  }
+  return true
+}
+
+async function handleRequestIdConflict() {
+  try {
+    await showConfirmDialog({
+      title: '上次保存已处理',
+      message: '该保存请求可能已写入票据库。请先到票据库刷新核对；如已入库请在票据库修改，不要重复保存。',
+      confirmButtonText: '去票据库核对',
+      cancelButtonText: '留在本页',
+    })
+    router.replace('/receipts')
+  } catch {
+    /* 留在本页，不自动换请求号重试 */
+  }
+}
+
+async function saveDraftReceipt(payload, requestId) {
+  try {
+    return await api.saveRecognizedReceipt(payload, { requestId })
+  } catch (e) {
+    if (isRequestIdConflict(e)) {
+      await handleRequestIdConflict()
+      return null
+    }
+    if (!isDuplicateInvoiceError(e)) throw e
+  }
+  try {
+    await showConfirmDialog({
+      title: '发票号码已存在',
+      message: '当前账号下已有相同发票号码的票据，是否仍要保存？',
+      confirmButtonText: '继续保存',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    return null
+  }
+  try {
+    return await api.saveRecognizedReceipt({ ...payload, confirm_duplicate: true }, { requestId })
+  } catch (e) {
+    if (isRequestIdConflict(e)) {
+      await handleRequestIdConflict()
+      return null
+    }
+    throw e
+  }
+}
+
+// 确认核算：草稿走保存识别票据接口，已有票据走原确认流程
 async function confirmReceipt() {
   if (readonly.value) return showToast('已入库票据不可修改')
   const total = parseFloat(form.total)
@@ -714,9 +802,65 @@ async function confirmReceipt() {
     if (!rateLoading.value) loadRate()
     return
   }
+  if (!await checkConsumptionType()) return
   if (submitting.value) return
   submitting.value = true
   try {
+    if (isDraft.value) {
+      const payload = receiptDraftToSavePayload({
+        country: form.country,
+        currency: currencyCode.value,
+        expenseType: form.expenseType,
+        expenseTypeCategory: typeStore.categoryOf(form.expenseType),
+        expenseTypeCode: typeStore.codeOf(form.expenseType),
+        date: form.date,
+        merchantName: ocr.value.merchantName,
+        invoiceNo: ocr.value.invoiceNo,
+        total,
+        taxAmount: form.taxAmount === '' ? null : Number(form.taxAmount),
+        quantity: ocr.value.quantity,
+        desc: form.desc.trim(),
+        details: cleanDetails(),
+        confidenceLevel: level.value,
+        warnings: warnings.value,
+        sourceImageToken: receipt.value.sourceImageToken,
+        splitId: receipt.value.splitId,
+        page: receipt.value.page,
+        bizType: form.bizType,
+        projectNo: bizType.value === 'PRIVATE' ? form.projectNo.trim() : null,
+        participants: bizType.value === 'TRAVEL' ? form.participants.trim() : null,
+        autoConfirm: true,
+      })
+      if (!receipt.value.saveRequestId) receipt.value.saveRequestId = newRequestId()
+      const saved = await saveDraftReceipt(payload, receipt.value.saveRequestId)
+      if (!saved) return
+      const savedId = saved.receiptId || saved.receipt_id
+      if (!savedId) throw new Error('保存成功但未返回票据编号')
+      const confirmed = await api.getReceipt(savedId).catch(() => ({
+        ...receipt.value,
+        id: savedId,
+        draft: false,
+        status: String(saved.receiptStatus || '').toUpperCase() === 'PENDING' ? 'pending' : 'confirmed',
+      }))
+      const savedSplitId = receipt.value.splitId
+      receiptStore.applyReceipt(confirmed)
+      const nextDraft = receiptStore.advanceDraft()
+      if (nextDraft) {
+        if (savedSplitId && nextDraft.splitId !== savedSplitId) {
+          api.deletePdfSplit(savedSplitId).catch(() => {})
+        }
+        receipt.value = nextDraft
+        rateError.value = ''
+        applyDraft()
+        showToast(`已保存 ${confirmed.num || '当前票据'}，还剩${receiptStore.draftQueue.length + 1}张待确认`)
+        return
+      }
+      if (savedSplitId) api.deletePdfSplit(savedSplitId).catch(() => {})
+      receiptStore.clearDraft()
+      showToast(`核算成功！票据编号 ${confirmed.num || ''}`)
+      setTimeout(() => router.replace('/receipts'), 900)
+      return
+    }
     const confirmed = await api.confirmReceipt(receipt.value.id, {
       date: form.date,
       desc: form.desc.trim(),
@@ -726,7 +870,7 @@ async function confirmReceipt() {
       currency: currencyCode.value,
       country: form.country,
       expenseType: form.expenseType,
-      expenseTypeCode: typeStore.categoryOf(form.expenseType),
+      expenseTypeCode: typeStore.codeOf(form.expenseType) || typeStore.categoryOf(form.expenseType),
       // 报销类型：差旅费/材料费，服务端按它决定入哪类清单
       bizType: form.bizType,
       purpose: form.purpose.trim(),
@@ -785,7 +929,13 @@ async function confirmReceipt() {
           :style="segUrls.length > 1 ? 'cursor:pointer' : ''"
           @click="segUrls.length > 1 && (showSegViewer = true)"
         >
-          <img v-if="firstUrl" :src="firstUrl" style="width:100%;height:100%;object-fit:cover" alt="">
+          <img
+            v-if="firstUrl"
+            :src="firstUrl"
+            style="width:100%;height:100%;object-fit:cover"
+            alt=""
+            @error="onSegError(0)"
+          >
           <span v-else>🧾</span>
           <span v-if="segUrls.length > 1" class="seg-badge">分段×{{ segUrls.length }}</span>
         </div>
@@ -1024,7 +1174,12 @@ async function confirmReceipt() {
         </template>
         <template v-else-if="readonly">
           <button v-if="canEdit" class="btn btn-primary" @click="startEdit">✏️ 修改</button>
-          <button v-if="receipt.status === 'failed'" class="btn btn-outline" :disabled="retrying" @click="retryRecognize">
+          <button
+            v-if="!ERP_MODE && receipt.status === 'failed'"
+            class="btn btn-outline"
+            :disabled="retrying"
+            @click="retryRecognize"
+          >
             {{ retrying ? '提交中…' : '🔄 重试识别' }}
           </button>
           <button
@@ -1109,7 +1264,7 @@ async function confirmReceipt() {
         </div>
         <div class="sv-scroll">
           <div v-for="(u, i) in segUrls" :key="i" class="sv-item">
-            <img :src="u" :alt="`分段${i + 1}`">
+            <img :src="segSrc(i)" :alt="`分段${i + 1}`" @error="onSegError(i)">
             <span class="sv-idx">第{{ i + 1 }}段</span>
           </div>
         </div>

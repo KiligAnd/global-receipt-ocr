@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { api } from '@/services/api'
-import { EXPENSE_TYPES, typeInfo } from '@/config/expenseTypes'
+import { CATEGORY_DEFAULT_CODE, EXPENSE_TYPES, typeInfo } from '@/config/expenseTypes'
 
 // 接口不可用时的兜底：沿用本地 7 个类别名，保证下拉框不为空
 // bizType/group 同时给出兜底值，保证离线时报销类型过滤仍可用
@@ -87,7 +87,7 @@ export const useConsumptionTypeStore = defineStore('consumptionType', {
             this.bizTypes = data.bizTypes
           }
         } catch (e) {
-          // 8080/BFF 不可用时保持兜底列表，同时留一条日志方便排查
+          // 字典接口不可用时保持兜底列表，同时留一条日志方便排查
           console.warn('[consumption-types] 加载失败，使用本地兜底', e?.message || e)
         } finally {
           this.loading = null
@@ -101,17 +101,36 @@ export const useConsumptionTypeStore = defineStore('consumptionType', {
       return this.types.some((t) => t.value === value)
     },
 
+    codeOf(value) {
+      const raw = String(value || '').trim()
+      if (!raw) return ''
+      const hit = this.types.find((t) => t.value === raw || t.code === raw.toUpperCase())
+      if (hit?.code) return hit.code
+      const category = EXPENSE_TYPES.find((t) => t.key === raw || t.code === raw.toUpperCase())?.key ||
+        raw.toLowerCase()
+      return CATEGORY_DEFAULT_CODE[category] || ''
+    },
+
+    nameOfCode(code) {
+      const raw = String(code || '').trim().toUpperCase()
+      if (!raw) return ''
+      const hit = this.types.find((t) => t.code === raw)
+      return hit ? hit.value : ''
+    },
+
     // 名称/类别 → 展示文案：新数据直接用名称，老数据按类别翻译，其它原样显示
     labelOf(value) {
       if (!value) return '—'
       if (this.isTypeName(value)) return value
+      const byCode = this.nameOfCode(value)
+      if (byCode) return byCode
       const byCategory = EXPENSE_TYPES.find((t) => t.key === value)
       return byCategory ? byCategory.label : value
     },
 
     // 名称/类别 → 模型类别（material 等），识别建议对比与图标都按它来
     categoryOf(value) {
-      const hit = this.types.find((t) => t.value === value)
+      const hit = this.types.find((t) => t.value === value || t.code === String(value || '').toUpperCase())
       if (hit) return hit.category
       if (EXPENSE_TYPES.some((t) => t.key === value)) return value
       return 'other'
@@ -129,7 +148,7 @@ export const useConsumptionTypeStore = defineStore('consumptionType', {
 
     // 消费类型 → 报销类型（TRAVEL 差旅费 / PRIVATE 材料费）
     bizTypeOf(value) {
-      const hit = this.types.find((t) => t.value === value)
+      const hit = this.types.find((t) => t.value === value || t.code === String(value || '').toUpperCase())
       if (hit) return bizTypeOfType(hit)
       // 老数据是类别：材料类别归对私，其余归差旅
       return this.categoryOf(value) === 'material' ? 'PRIVATE' : 'TRAVEL'
@@ -137,7 +156,7 @@ export const useConsumptionTypeStore = defineStore('consumptionType', {
 
     // 消费类型 → 导出模板大类（住宿费/生活费/交通费/杂费/材料费）
     groupOf(value) {
-      const hit = this.types.find((t) => t.value === value)
+      const hit = this.types.find((t) => t.value === value || t.code === String(value || '').toUpperCase())
       if (hit) return hit.group || '杂费'
       return FALLBACK_GROUP[this.categoryOf(value)] || '杂费'
     },

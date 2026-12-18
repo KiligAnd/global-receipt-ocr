@@ -12,12 +12,13 @@ import {
   tripToView,
 } from './contract'
 import { ownerStorage, withOwnerParam } from '@/utils/owner'
+import { normalizeConsumptionCatalog } from '@/config/expenseTypes'
 
 const TOKEN_KEY = 'ocr_token'
 const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
 // ERP 模式：票据、行程、清单都走 BIP 网关（本地由 BFF 代管令牌）
 export const ERP_MODE = import.meta.env.VITE_ERP_MODE === '1'
-const OWNER_PATH_RE = /^\/api\/(receipts|trips|lists|files)([/?]|$)/
+const OWNER_PATH_RE = /^\/api\/(?:receipts|trips|lists|files|voucher\/recognition|voucher\/receipt|invoice\/receipt)([/?]|$)/
 const OWNER_MOBILE = String(import.meta.env.VITE_OWNER_MOBILE || '').trim()
 
 let currencyDigits = null
@@ -84,7 +85,42 @@ function appendOwner(path, ownerId) {
   return `${path}${path.includes('?') ? '&' : '?'}ownerId=${encodeURIComponent(ownerId)}`
 }
 
-async function request(path, { method = 'GET', body, timeout, ifMatch } = {}) {
+function normalizeBatchAccepted(list) {
+  return (Array.isArray(list) ? list : []).map((item) => ({
+    ...item,
+    clientKey: item?.clientKey ?? item?.client_key ?? '',
+    index: item?.index,
+  }))
+}
+
+function normalizeBatchRejected(list) {
+  return (Array.isArray(list) ? list : []).map((item) => ({
+    ...item,
+    clientKey: item?.clientKey ?? item?.client_key ?? '',
+    fileName: item?.fileName ?? item?.file_name ?? '',
+  }))
+}
+
+function normalizeBatchSubmit(d) {
+  if (!d) return d
+  return {
+    ...d,
+    jobId: d.jobId ?? d.job_id ?? '',
+    accepted: normalizeBatchAccepted(d.accepted),
+    rejected: normalizeBatchRejected(d.rejected),
+  }
+}
+
+function normalizeBatchJob(d) {
+  if (!d) return d
+  return {
+    ...d,
+    jobId: d.jobId ?? d.job_id ?? '',
+    totalMs: d.totalMs ?? d.total_ms ?? null,
+  }
+}
+
+async function request(path, { method = 'GET', body, timeout, ifMatch, requestId } = {}) {
   let target = path
   if (ERP_MODE && OWNER_PATH_RE.test(path)) {
     target = appendOwner(path, await ensureOwnerId())
@@ -96,7 +132,7 @@ async function request(path, { method = 'GET', body, timeout, ifMatch } = {}) {
   const isFormData = typeof FormData !== 'undefined' && body instanceof FormData
   if (body && !isFormData) headers['Content-Type'] = 'application/json'
   if (token) headers['Authorization'] = `Bearer ${token}`
-  if (method !== 'GET' && method !== 'HEAD') headers['X-Request-Id'] = newRequestId()
+  if (method !== 'GET' && method !== 'HEAD') headers['X-Request-Id'] = requestId || newRequestId()
   if (ifMatch != null) headers['If-Match'] = String(ifMatch)
   let res
   try {
@@ -164,10 +200,19 @@ export const api = {
   tenantCreateUser: (email) => request('/api/tenant/users', { method: 'POST', body: { email } }),
 
   // ===== 基础字典 =====
-  // 消费类型来源于产品后端 /voucher/consumption-types，经 BFF 转成 {value,label,category}
-  consumptionTypes: () => request('/api/meta/consumption-types'),
-  // 票据日期汇率：走产品接口 /voucher/exchange-rate，接口不可用时服务端回退本地台账
-  exchangeRate: (currency, date) => request(`/api/meta/exchange-rate?currency=${encodeURIComponent(currency)}&date=${encodeURIComponent(date)}`),
+  // 消费类型字典：ERP 模式走新识别接口，并转成页面现有的 {value,label,category}
+  consumptionTypes: async () => {
+    if (!ERP_MODE) return request('/api/meta/consumption-types')
+    const data = await request('/api/voucher/consumption-types')
+    return normalizeConsumptionCatalog(data)
+  },
+  checkConsumptionType: (bizType, code) =>
+    request(`/api/voucher/consumption-types/check?bizType=${encodeURIComponent(bizType)}&code=${encodeURIComponent(code)}`),
+  exchangeRate: (currency, date) => request(
+    ERP_MODE
+      ? `/api/voucher/exchange-rate?currency=${encodeURIComponent(currency)}&date=${encodeURIComponent(date)}`
+      : `/api/meta/exchange-rate?currency=${encodeURIComponent(currency)}&date=${encodeURIComponent(date)}`,
+  ),
 
   // ===== 本地BFF：票据 =====
   listReceipts: async (query = '') => {
@@ -251,17 +296,6 @@ export const api = {
       ? request('/api/receipts/delete', { method: 'POST', body: { ids } })
       : request('/api/receipts', { method: 'DELETE', body: { ids } }),
   receiptHistory: (id) => request(`/api/receipts/${id}/history`),
-
-  // 批量上传：立即返回批次号，识别在服务端队列执行，可离开页面
-  // 一次提交可以有图片与 PDF 混选：图片走批量接口，PDF 由服务端逐份按页拆票
-  createBatch: (data) =>
-    ERP_MODE ? notInErp() : request('/api/batches', { method: 'POST', body: data, timeout: 120000 }),
-  getBatch: (batchNo) => (ERP_MODE ? notInErp() : request(`/api/batches/${batchNo}`)),
-  retryBatch: (batchNo) =>
-    ERP_MODE ? notInErp() : request(`/api/batches/${batchNo}/retry`, { method: 'POST', body: {} }),
-  // 取消整批：未开始的票据置“已取消”，已在识别中的会跑完
-  cancelBatch: (batchNo) =>
-    ERP_MODE ? notInErp() : request(`/api/batches/${batchNo}/cancel`, { method: 'POST', body: {} }),
 
   // ===== 本地BFF：清单 =====
   listLists: async (summary = false) => {
@@ -365,10 +399,81 @@ export const api = {
     ERP_MODE ? notInErp() : request(`/api/reviews/lists/${listId}/decision`, { method: 'POST', body: data }),
   rejectReasons: () => (ERP_MODE ? notInErp() : request('/api/reviews/reject-reasons')),
 
-  // OCR识别固定走本地识别服务，不受 ERP_MODE 影响
-  recognize: (data) =>
-    request('/api/ocr/recognize', { method: 'POST', body: data, timeout: 60000 }),
   resetDemo: () => (ERP_MODE ? notInErp() : request('/api/reset-demo', { method: 'POST', body: {} })),
+
+  // ===== 新识别接口（UAT 网关 /ocr/receipt） =====
+  recognizeVoucher: async (file, { fileName = 'receipt.jpg', timeout = 240000 } = {}) => {
+    const form = new FormData()
+    form.append('file', file, fileName)
+    return request('/api/voucher/recognition', { method: 'POST', body: form, timeout })
+  },
+  saveRecognizedReceipt: async (payload, { requestId } = {}) => {
+    const rid = requestId || newRequestId()
+    const d = await request(`/api/invoice/receipt?requestId=${encodeURIComponent(rid)}`, {
+      method: 'POST',
+      body: payload,
+      timeout: 60000,
+      requestId: rid,
+    })
+    return {
+      ...d,
+      receiptId: d?.receiptId ?? d?.receipt_id ?? null,
+      receiptStatus: d?.receiptStatus ?? d?.receipt_status ?? null,
+      dupFlag: d?.dupFlag ?? d?.dup_flag ?? false,
+    }
+  },
+  receiptImageUrl: (receiptId, page = 1) =>
+    withOwnerParam(`/api/voucher/receipt/${encodeURIComponent(receiptId)}/images/${page}`),
+  submitRecognitionBatch: (files, { clientKeys, clientBatchId } = {}) => {
+    const form = new FormData()
+    for (const file of files) {
+      form.append('files', file, file.name || `receipt-${Date.now()}.jpg`)
+    }
+    if (clientKeys != null) {
+      form.append('clientKeys', typeof clientKeys === 'string' ? clientKeys : JSON.stringify(clientKeys))
+    }
+    if (clientBatchId) form.append('clientBatchId', clientBatchId)
+    return request('/api/voucher/recognition/batch', { method: 'POST', body: form, timeout: 240000 })
+      .then(normalizeBatchSubmit)
+  },
+  getRecognitionBatch: (jobId) =>
+    request(`/api/voucher/recognition/batch/${encodeURIComponent(jobId)}`).then(normalizeBatchJob),
+  getRecognitionBatchItem: (jobId, index) =>
+    request(`/api/voucher/recognition/batch/${encodeURIComponent(jobId)}/items/${index}`),
+  getLatestRecognitionBatch: () =>
+    request('/api/voucher/recognition/batch/latest').then(normalizeBatchJob),
+  cancelRecognitionBatch: (jobId) =>
+    request(`/api/voucher/recognition/batch/${encodeURIComponent(jobId)}/cancel`, { method: 'DELETE' }),
+  submitPdfRecognition: (file, {
+    fileName = 'receipt.pdf',
+    clientPdfKey,
+    clientBatchId,
+    crop = 'true',
+    splitId,
+  } = {}) => {
+    const form = new FormData()
+    if (file) form.append('pdf', file, fileName)
+    if (clientPdfKey) form.append('clientPdfKey', clientPdfKey)
+    if (clientBatchId) form.append('clientBatchId', clientBatchId)
+    if (crop != null) form.append('crop', String(crop))
+    if (splitId) form.append('splitId', splitId)
+    return request('/api/voucher/recognition/pdf', { method: 'POST', body: form, timeout: 240000 })
+      .then(normalizeBatchSubmit)
+  },
+  splitPdf: (file, { fileName = 'receipt.pdf', crop = 'true' } = {}) => {
+    const form = new FormData()
+    form.append('pdf', file, fileName)
+    if (crop != null) form.append('crop', String(crop))
+    return request('/api/voucher/recognition/pdf/split', { method: 'POST', body: form, timeout: 240000 })
+      .then((d) => (d ? { ...d, splitId: d.splitId ?? d.split_id ?? '' } : d))
+  },
+  getPdfSplit: (splitId) =>
+    request(`/api/voucher/recognition/pdf/split/${encodeURIComponent(splitId)}`)
+      .then((d) => (d ? { ...d, splitId: d.splitId ?? d.split_id ?? '' } : d)),
+  pdfSplitPageUrl: (splitId, page = 1) =>
+    withOwnerParam(`/api/voucher/recognition/pdf/split/${encodeURIComponent(splitId)}/pages/${page}`),
+  deletePdfSplit: (splitId) =>
+    request(`/api/voucher/recognition/pdf/split/${encodeURIComponent(splitId)}/delete`, { method: 'DELETE' }),
 
   // ===== V1.4 / ERP 契约（逐步替换上面的本地 BFF 方法） =====
   // 已定：消费类型 6 类、报销单类型 3 个、清单支持多币种

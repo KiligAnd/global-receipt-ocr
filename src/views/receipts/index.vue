@@ -6,7 +6,7 @@ import { COUNTRIES } from '@/config/countries'
 import { useReceiptStore } from '@/stores/receipt'
 import { useTripStore } from '@/stores/trip'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
-import { api } from '@/services/api'
+import { api, ERP_MODE } from '@/services/api'
 import MultiSelectPicker from '@/components/common/MultiSelectPicker.vue'
 import ExpenseTypePicker from '@/components/common/ExpenseTypePicker.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
@@ -486,7 +486,7 @@ async function retryOne(r) {
 
           <div v-if="r.status === 'failed'" class="rc-fail">
             <span class="rc-fail-text">{{ r.failReason || '识别失败' }}</span>
-            <button class="rc-retry" type="button" @click.stop="retryOne(r)">
+            <button v-if="!ERP_MODE" class="rc-retry" type="button" @click.stop="retryOne(r)">
               {{ retryingId === r.id ? '提交中…' : '重试' }}
             </button>
           </div>

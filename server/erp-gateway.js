@@ -14,6 +14,7 @@ const APP_SECRET = process.env.BIP_APP_SECRET || ''
 const TOKEN_URL = (process.env.BIP_TOKEN_URL || '').trim()
 const API_PREFIX = (process.env.BIP_API_PREFIX || '').replace(/\/+$/, '')
 const TIMEOUT = Number(process.env.BIP_TIMEOUT || 60000)
+const RECOGNITION_TIMEOUT = Number(process.env.BIP_RECOGNITION_TIMEOUT || 240000)
 
 const ALLOW = [
   /^\/api\/health$/,
@@ -40,6 +41,22 @@ const ALLOW = [
   /^\/api\/lists\/[^/]+$/,
   /^\/api\/lists\/[^/]+\/(update|delete)$/,
   /^\/api\/lists\/[^/]+\/(push|push-status|ai-check|export)$/,
+  /^\/api\/voucher\/recognition$/,
+  /^\/api\/invoice\/receipt$/,
+  /^\/api\/voucher\/receipt\/[^/]+\/images\/[^/]+$/,
+  /^\/api\/voucher\/exchange-rate$/,
+  /^\/api\/voucher\/consumption-types$/,
+  /^\/api\/voucher\/consumption-types\/check$/,
+  /^\/api\/voucher\/recognition\/batch$/,
+  /^\/api\/voucher\/recognition\/batch\/latest$/,
+  /^\/api\/voucher\/recognition\/batch\/[^/]+$/,
+  /^\/api\/voucher\/recognition\/batch\/[^/]+\/items\/[^/]+$/,
+  /^\/api\/voucher\/recognition\/batch\/[^/]+\/cancel$/,
+  /^\/api\/voucher\/recognition\/pdf$/,
+  /^\/api\/voucher\/recognition\/pdf\/split$/,
+  /^\/api\/voucher\/recognition\/pdf\/split\/[^/]+$/,
+  /^\/api\/voucher\/recognition\/pdf\/split\/[^/]+\/pages\/[^/]+$/,
+  /^\/api\/voucher\/recognition\/pdf\/split\/[^/]+\/delete$/,
 ]
 
 let tokenCache = { token: '', expireAt: 0 }
@@ -101,10 +118,18 @@ function targetPath(method, pathname) {
   return pathname
 }
 
+// 新识别接口对前端仍走 /api，转发时映射到网关的 /voucher、/invoice
+function gatewayTarget(pathname) {
+  if (pathname === '/api/voucher' || pathname.startsWith('/api/voucher/')) return pathname.slice(4)
+  if (pathname === '/api/invoice' || pathname.startsWith('/api/invoice/')) return pathname.slice(4)
+  return pathname
+}
+
 // UAT 网关业务接口统一挂 /ocr/receipt 前缀，DEV 暂不加；by-mobile 两端都走根路径
 function gatewayPath(pathname) {
-  if (!API_PREFIX || pathname === '/api/users/by-mobile' || pathname === '/api/health') return pathname
-  return API_PREFIX + pathname
+  const target = gatewayTarget(pathname)
+  if (!API_PREFIX || target === '/api/users/by-mobile' || target === '/api/health') return target
+  return API_PREFIX + target
 }
 
 function readRaw(req) {
@@ -116,20 +141,19 @@ function readRaw(req) {
   })
 }
 
-// 网关出错时外层会包成 {code,message}，这里统一成前端认识的错误包
-function normalize(body, status) {
-  let json = null
-  try { json = JSON.parse(body) } catch { /* 非 JSON */ }
-  if (!json) {
-    return { success: false, error: { code: 'GATEWAY_ERROR', message: '网关返回非 JSON 响应(' + status + ')' } }
-  }
+function normalizeJson(json, status) {
   if (json.success !== undefined) return json
   if (json.code === 200 || json.code === '200') {
     const payload = json.data ?? null
-    // 网关透传关闭时会再包一层 code/data，业务信封直接透出给前端
+    // 网关可能再包一层业务信封，递归拆到前端认识的 success/data 结构
     if (payload && typeof payload === 'object' && typeof payload.success === 'boolean'
       && ('data' in payload || 'error' in payload)) {
       return payload
+    }
+    if (payload && typeof payload === 'object' && 'code' in payload
+      && (typeof payload.code === 'number' || typeof payload.code === 'string')
+      && ('msg' in payload || 'data' in payload)) {
+      return normalizeJson(payload, status)
     }
     return { success: true, data: payload, error: null }
   }
@@ -137,10 +161,23 @@ function normalize(body, status) {
   return { success: false, error: { code: json.errorCode || json.code || 'GATEWAY_ERROR', message } }
 }
 
+// 网关出错时外层会包成 {code,message}，这里统一成前端认识的错误包
+function normalize(body, status) {
+  let json = null
+  try { json = JSON.parse(body) } catch { /* 非 JSON */ }
+  if (!json) {
+    return { success: false, error: { code: 'GATEWAY_ERROR', message: '网关返回非 JSON 响应(' + status + ')' } }
+  }
+  return normalizeJson(json, status)
+}
+
 async function forward(req, res) {
   // 挂载在 /api 下时 req.url 已去掉前缀，用 originalUrl 还原完整路径
   const url = new URL(req.originalUrl, 'http://local')
   const path = targetPath(req.method, url.pathname)
+  const routed = gatewayTarget(path)
+  const target = gatewayPath(path)
+  const timeout = /^\/(voucher\/recognition|invoice\/receipt)/.test(routed) ? RECOGNITION_TIMEOUT : TIMEOUT
   url.searchParams.set('access_token', await appToken())
 
   const headers = { host: new URL(GATEWAY).host }
@@ -155,16 +192,15 @@ async function forward(req, res) {
     headers['content-length'] = String(body.length)
   }
 
-  const r = await fetch(GATEWAY + '/iuap-api-gateway/' + TENANT + gatewayPath(path) + url.search, {
+  const r = await fetch(GATEWAY + '/iuap-api-gateway/' + TENANT + target + url.search, {
     method: req.method,
     headers,
     body,
-    signal: AbortSignal.timeout(TIMEOUT),
+    signal: AbortSignal.timeout(timeout),
   })
-  // 原图是二进制，不能套 JSON 信封，直接透传
+  // 图片等非 JSON 响应直接透传
   const responseType = r.headers.get('content-type') || ''
-  const isBinaryPath = path.indexOf('/api/files/') === 0
-  if (isBinaryPath || !responseType.includes('json')) {
+  if (!responseType.includes('json')) {
     const bytes = Buffer.from(await r.arrayBuffer())
     const headers = {
       'content-type': responseType || 'application/octet-stream',
@@ -180,7 +216,7 @@ async function forward(req, res) {
 
   const text = await r.text()
   const out = Buffer.from(JSON.stringify(normalize(text, r.status)))
-  res.writeHead(r.status >= 400 && r.status !== 401 && r.status !== 409 && r.status !== 422 ? 502 : r.status, {
+  res.writeHead(r.status >= 500 ? 502 : r.status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': out.length,
   })

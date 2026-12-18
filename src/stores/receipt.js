@@ -8,6 +8,8 @@ export const useReceiptStore = defineStore('receipt', {
     loaded: false,
     confirmId: null, // 当前确认核算的票据id（确认页加载目标）
     batchQueue: [], // 批量录入：待确认票据id队列（当前张在confirmId，其余排队）
+    draft: null,
+    draftQueue: [],
   }),
   getters: {
     pendingCount: (s) => s.receipts.filter((r) => r.status === 'pending').length,
@@ -33,6 +35,8 @@ export const useReceiptStore = defineStore('receipt', {
     startConfirm(id) {
       this.confirmId = id
       this.batchQueue = []
+      this.draft = null
+      this.draftQueue = []
     },
     // 批量确认：第1张进confirmId，其余排队
     startBatch(ids) {
@@ -43,6 +47,27 @@ export const useReceiptStore = defineStore('receipt', {
     advanceBatch() {
       this.confirmId = this.batchQueue.shift() ?? null
       return this.confirmId
+    },
+    setDraft(draft) {
+      this.confirmId = null
+      this.batchQueue = []
+      this.draft = draft
+      this.draftQueue = []
+    },
+    setDraftQueue(drafts) {
+      const list = Array.isArray(drafts) ? drafts : []
+      this.confirmId = null
+      this.batchQueue = []
+      this.draft = list[0] || null
+      this.draftQueue = list.slice(1)
+    },
+    advanceDraft() {
+      this.draft = this.draftQueue.shift() ?? null
+      return this.draft
+    },
+    clearDraft() {
+      this.draft = null
+      this.draftQueue = []
     },
   },
 })

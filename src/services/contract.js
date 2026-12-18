@@ -2,6 +2,7 @@
 // 作用：新契约（V1.4 / ERP）与现有页面字段之间的唯一转换点
 // 原则：页面不直接认后端枚举，只认这里导出的常量与转换函数
 import { withOwnerParam } from '@/utils/owner'
+import { CATEGORY_DEFAULT_CODE, consumptionRule } from '@/config/expenseTypes'
 
 // 金额在库里按最小单位存（分/元），页面按币种小数位展示
 export const CURRENCY_DIGITS = {
@@ -102,10 +103,41 @@ const ERP_EXPENSE_TYPES = new Set(EXPENSE_TYPES.map((t) => t.code))
 
 export const toErpExpenseType = (key) => {
   const value = String(key || '')
+  if (/^(YZ|IC)\d+$/i.test(value)) return value.toUpperCase()
   if (ERP_EXPENSE_TYPES.has(value.toUpperCase())) return value.toUpperCase()
   return UI_TO_ERP_EXPENSE[value] || 'OTHER'
 }
-export const toUiExpenseType = (code) => ERP_TO_UI_EXPENSE[code] || 'other'
+
+const BIP_TO_UI_EXPENSE = {
+  YZ002: 'lodging',
+  YZ021: 'lodging',
+  YZ001: 'living',
+  YZ003: 'transport',
+  YZ017: 'transport',
+  YZ050: 'transport',
+  YZ062: 'transport',
+  IC002: 'transport',
+  IC003: 'transport',
+  IC005: 'transport',
+  IC006: 'transport',
+  YZ005: 'communication',
+  YZ028: 'material',
+  YZ029: 'material',
+  YZ027: 'material',
+  YZ023: 'other',
+  IC007: 'other',
+  YZ035: 'other',
+}
+
+export const toUiExpenseType = (code) => {
+  const value = String(code || '').trim()
+  if (!value) return 'other'
+  const lower = value.toLowerCase()
+  if (['lodging', 'transport', 'living', 'material', 'communication', 'other'].includes(lower)) return lower
+  if (ERP_TO_UI_EXPENSE[value]) return ERP_TO_UI_EXPENSE[value]
+  if (lower === 'meal') return 'living'
+  return BIP_TO_UI_EXPENSE[value.toUpperCase()] || 'other'
+}
 
 // 本期只开放 3 个报销单类型
 export const REIMBURSE_TYPES = [
@@ -119,12 +151,23 @@ export function newRequestId() {
   return 'req-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
 }
 
+export function isRequestIdConflict(error) {
+  return /requestId\s*已用于另一笔保存请求/i.test(String(error?.message || error || ''))
+}
+
+export function isDuplicateInvoiceError(error) {
+  if (isRequestIdConflict(error)) return false
+  const message = String(error?.message || error || '')
+  return /发票号(?:码)?已存在|发票号.*存在|重复发票/.test(message)
+}
+
 // 兼容两种错误包：旧 { error: "..." }，新 { error: { code, message, details } }
 export function normalizeApiError(json, status) {
   const raw = json && json.error
   const err = new Error(
     (raw && typeof raw === 'object' && raw.message) ||
       (typeof raw === 'string' && raw) ||
+      (json && typeof json === 'object' && (json.msg || json.message)) ||
       `请求失败(${status})`,
   )
   err.status = status
@@ -159,6 +202,7 @@ export function receiptToView(r, digitsMap = {}) {
     merchantName: r.merchant ?? r.merchantName ?? null,
     expenseType: r.expenseType ? toUiExpenseType(r.expenseType) : null,
     expenseTypeCode: r.expenseType ?? null,
+    expenseTypeRaw: r.expenseType ?? null,
     status: RECEIPT_STATUS_TO_UI[r.receiptStatus] || r.status,
     rate: r.rate != null ? Number(r.rate) : r.rate,
     imageUrl: withOwnerParam(imageUrl),
@@ -166,6 +210,158 @@ export function receiptToView(r, digitsMap = {}) {
     imageMime: r.images?.[0]?.mime ?? r.imageMime ?? null,
     imageMimes: r.images?.map((x) => x.mime) ?? r.imageMimes ?? [],
   }
+}
+
+function numberOrNull(value) {
+  if (value === '' || value == null) return null
+  const number = Number(value)
+  return Number.isFinite(number) ? number : null
+}
+
+function textOrNull(value) {
+  if (value == null) return null
+  const text = String(value).trim()
+  return text || null
+}
+
+function pickInvoice(data) {
+  if (Array.isArray(data?.invoices) && data.invoices.length) return data.invoices[0] || {}
+  return data?.invoice || data || {}
+}
+
+// 新识别接口（snake_case）→ 确认页草稿（页面现有字段）
+export function recognitionToDraft(data, { imageUrl = null, splitId = null, page = null } = {}) {
+  const root = data || {}
+  const invoice = pickInvoice(root)
+  const rawItems = Array.isArray(invoice.items) ? invoice.items : []
+  const details = rawItems.map((item) => {
+    const netAmount = numberOrNull(item.net_amount ?? item.netAmount)
+    const taxAmount = numberOrNull(item.tax_amount ?? item.taxAmount)
+    let amount = numberOrNull(item.amount)
+    if (amount == null && (netAmount != null || taxAmount != null)) {
+      amount = Math.round(((netAmount || 0) + (taxAmount || 0)) * 100) / 100
+    }
+    return {
+      name: item.name || '',
+      quantity: numberOrNull(item.quantity) ?? '',
+      unit: item.unit || '',
+      unitPrice: numberOrNull(item.unit_price ?? item.unitPrice) ?? '',
+      netAmount: netAmount ?? amount ?? '',
+      taxAmount: taxAmount ?? '',
+      amount: amount ?? '',
+      lineType: item.line_type ?? item.lineType ?? null,
+      confidence: numberOrNull(item.confidence),
+      modified: false,
+    }
+  })
+
+  const category = textOrNull(root.expense_type ?? root.expenseType)
+  const consumptionType = root.consumption_type || root.consumptionType || {}
+  const consumptionCode = textOrNull(consumptionType.code)?.toUpperCase() ||
+    CATEGORY_DEFAULT_CODE[String(category || '').toLowerCase()] || null
+  const consumptionName = textOrNull(consumptionType.name)
+  const [bizType] = consumptionRule(consumptionCode, consumptionName, category)
+  const description = textOrNull(invoice.description) ||
+    (details.length > 1
+      ? `${details[0]?.name || invoice.merchant_name || '未识别到明细'} 等${details.length}项`
+      : details[0]?.name || invoice.merchant_name || invoice.merchantName || '')
+
+  return {
+    draft: true,
+    status: 'pending',
+    country: textOrNull(root.country),
+    currency: textOrNull(root.currency) || 'CNY',
+    date: textOrNull(invoice.date),
+    desc: description,
+    total: numberOrNull(invoice.total_amount ?? invoice.totalAmount),
+    taxAmount: numberOrNull(invoice.tax_amount ?? invoice.taxAmount),
+    unitPrice: numberOrNull(invoice.unit_price ?? invoice.unitPrice),
+    quantity: numberOrNull(invoice.quantity),
+    purpose: textOrNull(invoice.purpose),
+    remark: textOrNull(invoice.remark),
+    merchantName: textOrNull(invoice.merchant_name ?? invoice.merchantName),
+    merchantNameZh: textOrNull(invoice.merchant_name_zh ?? invoice.merchantNameZh),
+    invoiceNo: textOrNull(invoice.invoice_no ?? invoice.invoiceNo),
+    receiptNum: textOrNull(invoice.receipt_num ?? invoice.receiptNum),
+    expenseType: category,
+    expenseTypeOcr: category,
+    expenseTypeCode: consumptionCode,
+    expenseTypeName: consumptionName,
+    bizType: consumptionName === '其他' ? '' : bizType,
+    details,
+    confidenceLevel: textOrNull(root.confidence_level ?? root.confidenceLevel),
+    confidenceScore: numberOrNull(root.confidence_score ?? root.confidenceScore),
+    confidenceFields: root.fields || root.confidenceFields || null,
+    reviewStatus: textOrNull(root.review_status ?? root.reviewStatus),
+    warnings: Array.isArray(root.warnings) ? root.warnings : [],
+    documentType: textOrNull(root.document_type ?? root.documentType),
+    countryConfidence: textOrNull(root.country_confidence ?? root.countryConfidence),
+    expenseTypeConfidence: textOrNull(root.expense_type_confidence ?? root.expenseTypeConfidence),
+    promptVersion: textOrNull(root.prompt_version ?? root.promptVersion),
+    amountLayer: textOrNull(invoice.amount_layer ?? invoice.amountLayer),
+    amountGap: numberOrNull(invoice.amount_gap ?? invoice.amountGap),
+    taxGap: numberOrNull(invoice.tax_gap ?? invoice.taxGap),
+    priceIncludesTax: invoice.price_includes_tax ?? invoice.priceIncludesTax ?? null,
+    taxSource: textOrNull(invoice.tax_source ?? invoice.taxSource),
+    taxInfo: invoice.tax_info || invoice.taxInfo || null,
+    rate: numberOrNull(invoice.exchange_rate ?? invoice.exchangeRate),
+    rateDate: textOrNull(invoice.exchange_rate_date ?? invoice.exchangeRateDate),
+    imageUrl: imageUrl || null,
+    imageUrls: imageUrl ? [imageUrl] : [],
+    sourceImageToken: textOrNull(root.source_image_token ?? root.sourceImageToken),
+    splitId: splitId || null,
+    page: page == null ? null : Number(page),
+  }
+}
+
+// 确认页表单 → 保存识别票据接口（snake_case）
+export function receiptDraftToSavePayload(source = {}) {
+  const details = Array.isArray(source.details) ? source.details : []
+  const totalQuantity = numberOrNull(source.quantity) ??
+    (details.some((item) => numberOrNull(item.quantity) != null)
+      ? details.reduce((sum, item) => sum + (numberOrNull(item.quantity) || 0), 0)
+      : null)
+  const expenseCode = textOrNull(source.expenseTypeCode)
+  const expenseType = /^(YZ|IC)\d+$/i.test(expenseCode || '')
+    ? expenseCode.toUpperCase()
+    : toErpExpenseType(expenseCode || source.expenseTypeCategory || source.expenseType)
+  const payload = {
+    country: textOrNull(source.country),
+    currency: textOrNull(source.currency) || 'CNY',
+    expense_type: expenseType,
+    receipt_date: textOrNull(source.date),
+    merchant_name: textOrNull(source.merchantName),
+    invoice_no: textOrNull(source.invoiceNo),
+    total_price: numberOrNull(source.total),
+    tax_amount: numberOrNull(source.taxAmount),
+    total_quantity: totalQuantity,
+    description: textOrNull(source.desc),
+    items: details.map((item) => ({
+      name: textOrNull(item.name) || '',
+      quantity: numberOrNull(item.quantity),
+      unit: textOrNull(item.unit),
+      unit_price: numberOrNull(item.unitPrice),
+      amount: numberOrNull(item.amount),
+      net_amount: numberOrNull(item.netAmount),
+      tax_amount: numberOrNull(item.taxAmount),
+      line_type: item.lineType || 'item',
+      confidence: numberOrNull(item.confidence),
+    })),
+    confidence_level: textOrNull(source.confidenceLevel),
+    warnings: Array.isArray(source.warnings) ? source.warnings : [],
+    source_image_token: textOrNull(source.sourceImageToken),
+    split_id: textOrNull(source.splitId),
+    page: numberOrNull(source.page),
+    biz_type: textOrNull(source.bizType),
+    project_no: textOrNull(source.projectNo),
+    participants: textOrNull(source.participants),
+    confirm_duplicate: source.confirmDuplicate === true,
+    auto_confirm: source.autoConfirm !== false,
+  }
+  if (payload.source_image_token == null) delete payload.source_image_token
+  if (payload.split_id == null) delete payload.split_id
+  if (payload.page == null) delete payload.page
+  return payload
 }
 
 // 本地识别结果 → 回写 BIP 的请求体

@@ -9,6 +9,8 @@ import {
   isPdfUrl, MAX_UPLOAD_BYTES, stitchDataUrls,
 } from '@/utils/image'
 import { api, ERP_MODE } from '@/services/api'
+import { recognitionToDraft } from '@/services/contract'
+import { waitForRecognitionJob } from '@/services/recognition'
 import { useReceiptStore } from '@/stores/receipt'
 
 const router = useRouter()
@@ -54,7 +56,7 @@ async function onPickImage(e) {
     images.value = [await fileToDataUrl(picked[0])]
     uploadExt.value = 'pdf'
     staged.value = null
-    showToast('已添加 PDF（多页按同一张票据识别）')
+    showToast(ERP_MODE ? '已添加 PDF（按页识别）' : '已添加 PDF（多页按同一张票据识别）')
     return
   }
 
@@ -87,37 +89,7 @@ async function startRecognize() {
   recognizing.value = true
   try {
     if (ERP_MODE) {
-      const blob = await buildUploadBlob()
-      const receipt = await api.uploadReceipt(blob, {
-        country: country.value,
-        fileName: uploadFileName(blob),
-      })
-      const dataUrl = images.value.length === 1 ? images.value[0] : await blobToDataUrl(blob)
-      const startedAt = Date.now()
-      let local
-      try {
-        local = await api.recognize({ images: [dataUrl], country: country.value })
-      } catch (e) {
-        receiptStore.applyReceipt(receipt)
-        showToast(`已上传，本地识别失败：${e.message || '请稍后重试'}`)
-        router.replace('/receipts')
-        return
-      }
-      let written
-      try {
-        written = await api.writebackOcrResult(receipt.id, local?.ocr || {}, receipt, {
-          durationMs: Date.now() - startedAt,
-        })
-      } catch (e) {
-        receiptStore.applyReceipt(receipt)
-        showToast(`识别完成，但写回 BIP 失败：${e.message || '请稍后重试'}`)
-        router.replace('/receipts')
-        return
-      }
-      receiptStore.applyReceipt(written)
-      receiptStore.startConfirm(written.id)
-      showToast(`已上传并识别，编号 ${written.num}`)
-      router.push('/receipt/confirm')
+      await startErpRecognize()
       return
     }
     let receipt = staged.value
@@ -136,6 +108,54 @@ async function startRecognize() {
   } finally {
     recognizing.value = false
   }
+}
+
+async function startErpRecognize() {
+  receiptStore.clearDraft()
+  const blob = await buildUploadBlob()
+  const fileName = uploadFileName(blob)
+  const pdfMode = String(blob.type || '').toLowerCase() === 'application/pdf' || images.value.some(isPdfUrl)
+
+  if (pdfMode) {
+    const split = await api.splitPdf(blob, { fileName, crop: 'true' })
+    const splitId = split?.splitId
+    if (!splitId) throw new Error('PDF 拆页失败，请重新上传')
+    try {
+      const submitted = await api.submitPdfRecognition(null, {
+        clientPdfKey: `pdf-${Date.now()}`,
+        clientBatchId: `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        crop: 'true',
+        splitId,
+      })
+      const jobId = submitted?.jobId
+      if (!jobId) throw new Error('PDF 识别任务提交失败')
+      const job = await waitForRecognitionJob(jobId)
+      const successItems = (job?.items || []).filter((item) => item.status === 'SUCCESS')
+      if (!successItems.length) throw new Error('PDF 未识别到有效票据')
+      const drafts = []
+      for (const item of successItems) {
+        const result = await api.getRecognitionBatchItem(jobId, item.index)
+        drafts.push(recognitionToDraft(result, {
+          splitId,
+          page: item.index,
+          imageUrl: api.pdfSplitPageUrl(splitId, item.index),
+        }))
+      }
+      receiptStore.setDraftQueue(drafts)
+      showToast(drafts.length > 1 ? `PDF 识别完成，共${drafts.length}页待确认` : 'PDF 识别完成')
+      router.push('/receipt/confirm')
+    } catch (e) {
+      api.deletePdfSplit(splitId).catch(() => {})
+      throw e
+    }
+    return
+  }
+
+  const result = await api.recognizeVoucher(blob, { fileName })
+  const preview = images.value.length === 1 ? images.value[0] : await blobToDataUrl(blob)
+  receiptStore.setDraft(recognitionToDraft(result, { imageUrl: preview }))
+  showToast('识别完成，请确认票据信息')
+  router.push('/receipt/confirm')
 }
 
 // ERP 上传只收单文件：多段票据先在客户端纵向拼接
@@ -188,7 +208,9 @@ function uploadFileName(blob) {
           <div class="upload-text">拍照或上传票据图片</div>
           <div class="upload-hint">支持 JPG / PNG / BMP / PDF，单个文件最大10MB</div>
           <div class="upload-hint">长票据可分段拍摄，最多5张，按添加顺序拼接</div>
-          <div class="upload-hint">PDF 只能单独上传，多页会按同一张票据识别</div>
+          <div class="upload-hint">
+            {{ ERP_MODE ? 'PDF 只能单独上传，会按页识别并逐页确认' : 'PDF 只能单独上传，多页会按同一张票据识别' }}
+          </div>
         </div>
         <!-- 分段缩略图（横滑，序号=拼接顺序 top→bottom） -->
         <div v-else class="seg-list">
@@ -207,7 +229,7 @@ function uploadFileName(blob) {
       <div class="form-hint">未选国家也没关系，识别结果会以票面为准自动更正。</div>
 
       <div v-if="ERP_MODE" class="upload-hint" style="padding:0 2px 10px">
-        上传后写入 BIP 库并调用本地识别，识别完成后自动回写 BIP
+        上传后调用识别服务，确认票据信息后再写入 BIP 库
       </div>
       <button class="btn btn-primary btn-lg" :disabled="!images.length" @click="startRecognize">
         {{ ERP_MODE ? '⬆️ 上传并识别' : '🔍 开始识别' }}

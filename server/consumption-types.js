@@ -1,16 +1,7 @@
 // 消费类型字典（BIP 口径）
-// 产品后端 /voucher/consumption-types 返回业务员能选的消费类型（中文名 + 模型类别 + 适用国家范围）
-// 这里做三件事：拉取并缓存、服务不可用时用本地兜底、提供“名称 ↔ 模型类别”互查
+// ERP 模式由前端从 BIP 网关获取最新字典，本地保留同一份内置副本用于演示与审核映射
 // 说明：receipts.expense_type 存业务员选中的中文名；识别模型给的是 modelCategory 小写类别
 
-// 地址在调用时再拼：env 文件是在服务启动后才加载的，模块初始化时读不到
-function typesUrl() {
-  const base = process.env.JAVA_URL || 'http://localhost:8080'
-  return process.env.OCR_CONSUMPTION_TYPES_URL || `${base}/voucher/consumption-types`
-}
-const CACHE_TTL = 10 * 60 * 1000 // 10 分钟刷新一次，类型变更不频繁
-
-// 本地兜底：与接口当前返回保持一致，保证 8080 不可用时下拉框不为空
 const FALLBACK_TYPES = [
   { code: 'YZ050', name: '燃油', modelCategory: 'transport', countryScope: 'ALL' },
   { code: 'YZ005', name: '通讯', modelCategory: 'communication', countryScope: 'ALL' },
@@ -97,38 +88,7 @@ const RULES_BY_CATEGORY = {
   material: ['PRIVATE', '材料费'],
 }
 
-let cache = { types: FALLBACK_TYPES, source: 'fallback', fetchedAt: 0 }
-
-function normalizeType(t) {
-  return {
-    code: String(t.code || ''),
-    name: String(t.name || '').trim(),
-    modelCategory: String(t.modelCategory || 'other').toLowerCase(),
-    countryScope: String(t.countryScope || 'ALL').toUpperCase(),
-  }
-}
-
-// 拉取最新字典；失败时保留上一次结果，绝不让调用方拿到空列表
-export async function refreshConsumptionTypes(force = false) {
-  if (!force && cache.source === 'remote' && Date.now() - cache.fetchedAt < CACHE_TTL) {
-    return cache
-  }
-  try {
-    const res = await fetch(typesUrl(), { signal: AbortSignal.timeout(5000) })
-    const json = await res.json().catch(() => null)
-    const types = json?.data?.types
-    if (json?.code === 200 && Array.isArray(types) && types.length) {
-      cache = {
-        types: types.map(normalizeType).filter((t) => t.name),
-        source: 'remote',
-        fetchedAt: Date.now(),
-      }
-    }
-  } catch {
-    // 8080 不可达：沿用兜底或上次缓存
-  }
-  return cache
-}
+const cache = { types: FALLBACK_TYPES }
 
 export function listConsumptionTypes() {
   return cache.types
