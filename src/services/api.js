@@ -2,6 +2,7 @@
 // 产品化：JWT注入、401自动登出跳登录页
 // ERP 模式：VITE_API_BASE 指向 BIP 网关；不填则走同源 / vite proxy
 import {
+  detailsToItems,
   listToView,
   newRequestId,
   normalizeApiError,
@@ -252,6 +253,11 @@ export const api = {
     if (data.bizType != null) body.bizType = data.bizType
     if (data.participants != null) body.participants = data.participants
     if (data.projectNo != null) body.projectNo = data.projectNo
+    if (Array.isArray(data.details)) {
+      body.items = detailsToItems(data.details)
+    } else if (Array.isArray(data.items)) {
+      body.items = data.items
+    }
     if (Object.keys(body).length) {
       await request(`/api/receipts/${id}`, { method: 'PUT', body })
     }

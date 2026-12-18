@@ -302,6 +302,21 @@ export function recognitionToDraft(data, { imageUrl = null, splitId = null, page
 }
 
 // 确认页表单 → 保存识别票据接口（snake_case）
+export function detailsToItems(details) {
+  if (!Array.isArray(details)) return []
+  return details.map((item) => ({
+    name: textOrNull(item.name) || '',
+    quantity: numberOrNull(item.quantity),
+    unit: textOrNull(item.unit),
+    unit_price: numberOrNull(item.unitPrice),
+    amount: numberOrNull(item.amount),
+    net_amount: numberOrNull(item.netAmount),
+    tax_amount: numberOrNull(item.taxAmount),
+    line_type: item.lineType || 'item',
+    confidence: numberOrNull(item.confidence),
+  }))
+}
+
 export function receiptDraftToSavePayload(source = {}) {
   const details = Array.isArray(source.details) ? source.details : []
   const totalQuantity = numberOrNull(source.quantity) ??
@@ -323,17 +338,7 @@ export function receiptDraftToSavePayload(source = {}) {
     tax_amount: numberOrNull(source.taxAmount),
     total_quantity: totalQuantity,
     description: textOrNull(source.desc),
-    items: details.map((item) => ({
-      name: textOrNull(item.name) || '',
-      quantity: numberOrNull(item.quantity),
-      unit: textOrNull(item.unit),
-      unit_price: numberOrNull(item.unitPrice),
-      amount: numberOrNull(item.amount),
-      net_amount: numberOrNull(item.netAmount),
-      tax_amount: numberOrNull(item.taxAmount),
-      line_type: item.lineType || 'item',
-      confidence: numberOrNull(item.confidence),
-    })),
+    items: detailsToItems(details),
     confidence_level: textOrNull(source.confidenceLevel),
     warnings: Array.isArray(source.warnings) ? source.warnings : [],
     source_image_token: textOrNull(source.sourceImageToken),
