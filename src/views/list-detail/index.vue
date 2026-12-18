@@ -97,6 +97,49 @@ async function withdrawBip() {
 
 const foreignTotal = computed(() => list.value?.items.reduce((s, it) => s + it.totalPrice, 0) || 0)
 const rmbTotal = computed(() => list.value?.items.reduce((s, it) => s + it.rmb, 0) || 0)
+
+// 按币种分组：多币种清单里不同币种不能直接相加，每种币种单独小计
+const groupedItems = computed(() => {
+  const groups = []
+  const byCurrency = new Map()
+  for (const item of list.value?.items || []) {
+    const currency = item.currency || list.value?.currency || 'CNY'
+    if (!byCurrency.has(currency)) {
+      const group = { currency, items: [], foreignSubtotal: 0, rmbSubtotal: 0 }
+      byCurrency.set(currency, group)
+      groups.push(group)
+    }
+    const group = byCurrency.get(currency)
+    group.items.push(item)
+    group.foreignSubtotal += Number(item.totalPrice) || 0
+    group.rmbSubtotal += Number(item.rmb) || 0
+  }
+  // 浮点累加后保留两位，避免小计出现 120.49999999
+  for (const group of groups) {
+    group.foreignSubtotal = Math.round(group.foreignSubtotal * 100) / 100
+    group.rmbSubtotal = Math.round(group.rmbSubtotal * 100) / 100
+  }
+  return groups
+})
+
+// 分组后仍显示连续序号：当前行号 = 前面所有分组的票数 + 组内序号
+function rowNo(groupIndex, itemIndex) {
+  let n = itemIndex + 1
+  for (let i = 0; i < groupIndex; i++) n += groupedItems.value[i].items.length
+  return n
+}
+
+// 分组折叠：只记录“被收起的币种”，默认全部展开；点分组表头即可收起/展开
+const collapsedCurrencies = ref([])
+function isGroupCollapsed(currency) {
+  return collapsedCurrencies.value.includes(currency)
+}
+function toggleGroup(currency) {
+  const index = collapsedCurrencies.value.indexOf(currency)
+  if (index >= 0) collapsedCurrencies.value.splice(index, 1)
+  else collapsedCurrencies.value.push(currency)
+}
+
 const blockCount = computed(() => review.value?.opinions?.filter((o) => o.level === 'block').length || 0)
 const warnCount = computed(() => review.value?.opinions?.filter((o) => o.level === 'warn').length || 0)
 const lastReject = computed(() => review.value?.reviews?.find((r) => r.decision === 'rejected') || null)
@@ -262,18 +305,20 @@ async function removeList() {
         </div>
         <div style="font-size:15px;font-weight:600;margin-bottom:6px">{{ list.title }}</div>
         <div style="font-size:12px;color:var(--text-secondary);line-height:1.9">
-          <div v-if="list.country && COUNTRIES[list.country]">
-            🌍 出差国家：{{ COUNTRIES[list.country].flag }} {{ COUNTRIES[list.country].name }}（{{ isMulti ? '多币种' : list.currency }}）
+          <!-- 短信息两列排布：一行两个；汇率不放在表头，因为每张票的汇率不同 -->
+          <div class="ld-meta">
+            <div v-if="list.country && COUNTRIES[list.country]" class="ld-meta-cell"
+              :title="`${COUNTRIES[list.country].name}（${isMulti ? '多币种' : list.currency}）`">
+              🌍 出差国家：{{ COUNTRIES[list.country].flag }} {{ COUNTRIES[list.country].name }}（{{ isMulti ? '多币种' : list.currency }}）
+            </div>
+            <div v-else class="ld-meta-cell">💱 币种：{{ isMulti ? '多币种' : list.currency }}</div>
+            <div class="ld-meta-cell">🏷️ 报销类型：{{ bizLabel }}</div>
+            <div class="ld-meta-cell">📅 创建日期：{{ fmtTs(list.createdAt) }}</div>
+            <div class="ld-meta-cell">🧾 票据张数：{{ list.items.length }}张</div>
+            <div v-if="ERP_MODE" class="ld-meta-cell">💰 人民币合计：{{ fmtRmb(erpRmbTotal) }}</div>
           </div>
-          <div v-else>💱 币种：{{ isMulti ? '多币种' : list.currency }}</div>
-          <div>🏷️ 报销类型：{{ bizLabel }}</div>
           <div v-if="list.projectNo">🔖 项目或课题号：{{ list.projectNo }}</div>
           <div v-if="list.trips && list.trips.length">🧳 来源行程：{{ list.trips.map(t => t.title).join('、') }}</div>
-          <div>📅 创建日期：{{ fmtTs(list.createdAt) }}　打印日期：{{ fmtTs(list.printedAt) }}</div>
-          <div>
-            🧾 票据张数：{{ list.items.length }}张　汇率：{{ isMulti ? '按每张票据当天汇率折算' : list.rate }}
-            <template v-if="ERP_MODE">　人民币合计：{{ fmtRmb(erpRmbTotal) }}</template>
-          </div>
           <div v-if="list.pushStatus === 'pushed'" style="color:var(--primary)">
             📤 BIP 报销单：{{ list.bipReportNo }}（{{ list.bipState === 'saved' ? '保存' : list.bipState || '已推送' }}）
           </div>
@@ -283,22 +328,7 @@ async function removeList() {
         </div>
       </div>
 
-      <!-- 多币种汇总：一张清单可含多国票据，人民币合计由汇率换算 -->
-      <div v-if="erpCurrencies.length" class="card">
-        <div class="card-title">💱 分币种合计</div>
-        <div
-          v-for="c in erpCurrencies"
-          :key="c.currency"
-          style="display:flex;justify-content:space-between;font-size:13px;padding:6px 0;border-bottom:1px solid var(--border-light)"
-        >
-          <span>{{ c.currency }} · {{ c.itemCount }}张</span>
-          <span class="tnum">{{ fmtForeign(c.foreignTotal, null) }} → {{ fmtRmb(c.rmbTotal) }}</span>
-        </div>
-        <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600;padding-top:8px">
-          <span>人民币合计</span>
-          <span class="tnum" style="color:var(--primary)">{{ fmtRmb(erpRmbTotal) }}</span>
-        </div>
-      </div>
+      <!-- 分币种合计已合并进下方明细表：每种币种一个分组，组内小计，避免同一份数据展示两次 -->
 
       <!-- 审核信息：意见计数与驳回原因 -->
       <div v-if="!ERP_MODE && review && (blockCount || warnCount || lastReject)" class="card">
@@ -325,27 +355,47 @@ async function removeList() {
       <div class="biz-table-wrap">
         <table class="biz-table">
           <thead>
-            <tr><th>#</th><th>日期</th><th>消费明细</th><th>总价</th><th>票据编号</th><th>汇率</th><th>人民币</th><th>报账辅助信息</th><th>备注</th></tr>
+            <tr><th>#</th><th>日期</th><th>消费明细</th><th>总价</th><th>汇率</th><th>人民币</th><th>报账辅助信息</th><th>备注</th></tr>
           </thead>
           <tbody>
-            <tr v-for="(it, i) in list.items" :key="it.receiptId">
-              <td>{{ i + 1 }}</td>
-              <td class="tnum">{{ (it.date || '').slice(5) }}</td>
-              <td style="max-width:96px;overflow:hidden;text-overflow:ellipsis" :title="it.desc">{{ it.desc }}</td>
-              <td class="tnum">{{ fmtForeign(it.totalPrice, list.country) }}</td>
-              <td class="tnum" style="font-size:10px">{{ it.receiptNum || it.invoiceNo || it.num }}</td>
-              <td class="tnum">{{ it.rate }}</td>
-              <td class="tnum">{{ fmtRmb(it.rmb) }}</td>
-              <td style="font-size:10px;color:var(--text-secondary)">{{ assistText(it) }}</td>
-              <td style="font-size:10px;color:var(--text-secondary)">{{ it.remark }}</td>
-            </tr>
+            <!-- 按币种分组：每种币种单独一块并可折叠；块内小计，避免不同币种直接相加 -->
+            <template v-for="(group, gi) in groupedItems" :key="group.currency">
+              <tr v-if="groupedItems.length > 1" class="group-row" @click="toggleGroup(group.currency)">
+                <td colspan="8">
+                  <span class="group-caret">{{ isGroupCollapsed(group.currency) ? '▸' : '▾' }}</span>
+                  {{ group.currency }} · {{ group.items.length }} 张
+                  <span class="group-sum">
+                    {{ fmtMoney(group.foreignSubtotal, group.currency) }} → {{ fmtRmb(group.rmbSubtotal) }}
+                  </span>
+                </td>
+              </tr>
+              <template v-if="!isGroupCollapsed(group.currency)">
+                <tr v-for="(it, ii) in group.items" :key="it.receiptId">
+                  <td>{{ rowNo(gi, ii) }}</td>
+                  <td class="tnum">{{ (it.date || '').slice(5) }}</td>
+                  <td style="max-width:96px;overflow:hidden;text-overflow:ellipsis" :title="it.desc">{{ it.desc }}</td>
+                  <td class="tnum">{{ fmtMoney(it.totalPrice, group.currency) }}</td>
+                  <td class="tnum">{{ it.rate }}</td>
+                  <td class="tnum">{{ fmtRmb(it.rmb) }}</td>
+                  <td style="font-size:10px;color:var(--text-secondary)">{{ assistText(it) }}</td>
+                  <td style="font-size:10px;color:var(--text-secondary)">{{ it.remark }}</td>
+                </tr>
+                <tr v-if="groupedItems.length > 1" class="group-total">
+                  <td colspan="3">小计（{{ group.currency }}）</td>
+                  <td class="tnum">{{ fmtMoney(group.foreignSubtotal, group.currency) }}</td>
+                  <td></td>
+                  <td class="tnum">{{ fmtRmb(group.rmbSubtotal) }}</td>
+                  <td colspan="2"></td>
+                </tr>
+              </template>
+            </template>
             <tr class="total-row">
               <td colspan="3">合计</td>
-              <td class="tnum">{{ fmtForeign(foreignTotal, list.country) }}</td>
-              <td></td><td></td>
+              <!-- 多币种没有统一的外币口径，只展示人民币合计 -->
+              <td class="tnum">{{ groupedItems.length > 1 ? '多币种' : fmtMoney(foreignTotal, list.currency) }}</td>
+              <td></td>
               <td class="tnum">{{ fmtRmb(rmbTotal) }}</td>
-              <td></td>
-              <td></td>
+              <td colspan="2"></td>
             </tr>
           </tbody>
         </table>
@@ -428,3 +478,45 @@ async function removeList() {
     />
   </div>
 </template>
+
+<style scoped>
+/* 清单头部：短信息两列排布，一行两个；过长内容省略号，避免撑破卡片 */
+.ld-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 12px;
+}
+.ld-meta-cell {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 多币种分组：分组标题可点击折叠，展开时显示组内小计 */
+.group-row td {
+  background: var(--bg-subtle, #f5f6f8);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+}
+.group-caret {
+  display: inline-block;
+  width: 12px;
+  color: var(--text-tertiary);
+}
+/* 收起时表头直接显示该币种小计，不用展开也能看合计 */
+.group-sum {
+  float: right;
+  font-weight: 600;
+  color: var(--text, #1f2329);
+}
+.group-total td {
+  font-weight: 600;
+  border-top: 1px dashed var(--border-light, #e5e6eb);
+  font-size: 11px;
+}
+</style>

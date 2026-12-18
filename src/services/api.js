@@ -548,3 +548,12 @@ export const api = {
   listPushStatus: (id) => request(`/api/lists/${id}/push-status`),
   listAiCheck: (id) => request(`/api/lists/${id}/ai-check`),
 }
+
+// 列表、首页、行程详情共用的缩略图地址
+// 列表接口只返回轻量字段，不带图片信息；ERP 模式按票据 id 取第 1 页原图，本地模式沿用接口给的 /uploads 地址
+export function receiptThumbUrl(receipt) {
+  if (!receipt) return ''
+  if (receipt.imageUrl) return receipt.imageUrl
+  if (ERP_MODE && receipt.id) return api.receiptImageUrl(receipt.id, 1)
+  return ''
+}

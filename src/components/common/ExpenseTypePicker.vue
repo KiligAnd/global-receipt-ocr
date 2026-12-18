@@ -4,9 +4,11 @@ import { useConsumptionTypeStore } from '@/stores/consumptionType'
 
 // 消费类型选择弹层：底部弹出 + 搜索 + 多选
 // 选项来自接口字典（中文名），已选值也是中文名
+// options 可由调用方传入：例如创建清单时只允许当前报销类型下的消费类型
 const props = defineProps({
   show: Boolean,
   modelValue: { type: Array, default: () => [] },
+  options: { type: Array, default: null },
 })
 const emit = defineEmits(['update:show', 'update:modelValue'])
 
@@ -27,7 +29,8 @@ watch(
 
 const filtered = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  const list = typeStore.options
+  // 传了 options 就用调用方的范围，避免把其他报销类型的消费类型也显示出来
+  const list = props.options || typeStore.options
   if (!kw) return list
   return list.filter((t) => `${t.label} ${t.value} ${t.code || ''}`.toLowerCase().includes(kw))
 })

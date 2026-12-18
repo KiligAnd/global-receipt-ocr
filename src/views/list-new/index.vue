@@ -5,6 +5,7 @@ import { showToast } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import CountryPicker from '@/components/common/CountryPicker.vue'
 import DateField from '@/components/common/DateField.vue'
+import ExpenseTypePicker from '@/components/common/ExpenseTypePicker.vue'
 import { fmtForeign, fmtRmb, fmtMoney, currencyOf } from '@/utils/format'
 import { useReceiptStore } from '@/stores/receipt'
 import { useExpenseListStore } from '@/stores/expenseList'
@@ -34,6 +35,8 @@ onMounted(async () => {
 
 const step = ref(1)
 const countryPickerShow = ref(false)
+// 消费类型下拉弹层：只展示当前报销类型允许选择的类型
+const typePickerShow = ref(false)
 
 // ===== 关联行程（可多选）：确定后带出国家/日期，自动进入第二步并勾选行程票据 =====
 const selectedTripIds = ref([])
@@ -88,13 +91,24 @@ function confirmTrips() {
 }
 
 // 第一步：筛选（BR-201：国家单选+日期范围+类型多选；一个清单=一个国家=一个币种）
-const filters = ref({ country: 'DE', from: '', to: '', types: [] })
-const cur = computed(() => COUNTRIES[filters.value.country])
+// 出差国家默认不选，由业务员手动选择；从行程进入时由行程自动带出
+const filters = ref({ country: '', from: '', to: '', types: [] })
+const cur = computed(() => COUNTRIES[filters.value.country] || null)
 
 // 报销类型：差旅费 TRAVEL（多币种、票据级汇率）/ 材料费 PRIVATE（单币种）
 const bizType = ref('TRAVEL')
 const projectNo = ref('')
 const isTravel = computed(() => bizType.value === 'TRAVEL')
+
+// 下拉框里展示已选消费类型的名称，未选择时显示占位文案
+const selectedTypeText = computed(() => {
+  if (!filters.value.types.length) return ''
+  return typeStore
+    .optionsOfBiz(bizType.value)
+    .filter((t) => filters.value.types.includes(t.value))
+    .map((t) => t.label)
+    .join('、')
+})
 
 // 切换报销类型：清空已选类型与票据，避免把不匹配的票带进清单
 function changeBizType(next) {
@@ -109,12 +123,6 @@ function changeBizType(next) {
 // 单张票的折算汇率：只用票据确认时存下的汇率（本地台账已下线）
 function rateOf(receipt) {
   return receipt.rate ?? null
-}
-
-function toggleType(key) {
-  const arr = filters.value.types
-  const i = arr.indexOf(key)
-  i >= 0 ? arr.splice(i, 1) : arr.push(key)
 }
 
 // 候选票据：已确认可勾选；已使用置灰演示锁定（BR-202/BR-402）；关联行程时行程票据置顶
@@ -154,6 +162,8 @@ const candidates = computed(() => {
 const selectedIds = ref([])
 
 function goStep2() {
+  // 国家决定清单币种与候选票据范围，未选择时不允许进入下一步
+  if (!filters.value.country) return showToast('请选择出差国家')
   if (!candidates.value.length) return showToast('该筛选条件下没有可用票据')
   const ids = new Set(selectedTripIds.value)
   selectedIds.value = candidates.value
@@ -204,7 +214,8 @@ function goStep3() {
     } else if (ts.length > 1) {
       title.value = `${ts[0].title}等${ts.length}个行程·报销清单`
     } else {
-      title.value = `${new Date().getFullYear()}年${new Date().getMonth() + 1}月${cur.value.name}出差报销`
+      const monthText = `${new Date().getFullYear()}年${new Date().getMonth() + 1}月`
+      title.value = cur.value ? `${monthText}${cur.value.name}出差报销` : `${monthText}出差报销`
     }
   }
   step.value = 3
@@ -287,7 +298,9 @@ function goBack() {
           <div class="form-group">
             <label class="form-label">出差国家</label>
             <input
-              class="form-input" readonly :value="`${cur.flag} ${cur.name}（${cur.currency}）`"
+              class="form-input" readonly
+              :value="cur ? `${cur.flag} ${cur.name}（${cur.currency}）` : ''"
+              placeholder="请选择出差国家"
               @click="countryPickerShow = true"
             >
           </div>
@@ -302,14 +315,14 @@ function goBack() {
             </div>
           </div>
           <div class="form-group" style="margin-bottom:0">
-            <label class="form-label">消费类型（多选）</label>
-            <div class="type-tabs">
-              <button
-                v-for="t in typeStore.optionsOfBiz(bizType)" :key="t.value" type="button"
-                class="type-tab" :class="{ active: filters.types.includes(t.value) }"
-                @click="toggleType(t.value)"
-              >{{ t.label }}</button>
-            </div>
+            <label class="form-label">消费类型（可多选）</label>
+            <input
+              class="form-input"
+              readonly
+              :value="selectedTypeText"
+              placeholder="请选择消费类型"
+              @click="typePickerShow = true"
+            >
           </div>
         </div>
 
@@ -322,7 +335,7 @@ function goBack() {
       <!-- 第二步：选择票据 -->
       <template v-if="step === 2">
         <div class="step-section">
-          <div class="step-header"><span class="step-num done">✓</span>筛选票据 · {{ cur.flag }} {{ cur.name }}</div>
+          <div class="step-header"><span class="step-num done">✓</span>筛选票据 · {{ cur ? `${cur.flag} ${cur.name}` : '未选择国家' }}</div>
           <div class="step-header"><span class="step-num">2</span>选择票据</div>
         </div>
         <div class="card" style="padding:4px 0">
@@ -411,6 +424,11 @@ function goBack() {
     </div>
 
     <CountryPicker v-model:show="countryPickerShow" v-model="filters.country" />
+    <ExpenseTypePicker
+      v-model:show="typePickerShow"
+      v-model="filters.types"
+      :options="typeStore.optionsOfBiz(bizType)"
+    />
 
     <!-- 关联行程多选 -->
     <van-popup v-model:show="tripSheetShow" position="bottom" round style="max-width:420px;left:50%;transform:translateX(-50%)">

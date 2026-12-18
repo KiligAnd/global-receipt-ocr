@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { showToast, showConfirmDialog } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import { fmtForeign, fmtTs } from '@/utils/format'
-import { api } from '@/services/api'
+import { api, receiptThumbUrl } from '@/services/api'
 import { useReceiptStore } from '@/stores/receipt'
 import { useTripStore } from '@/stores/trip'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
@@ -28,6 +28,21 @@ async function loadTrip() {
 
 const cur = computed(() => (trip.value?.country ? COUNTRIES[trip.value.country] : null))
 const receipts = computed(() => trip.value?.receipts || [])
+
+// 缩略图：列表接口不返回图片字段，统一按票据 id 取原图；失败后回退占位图标，避免裂图
+const thumbFailedIds = ref([])
+
+function thumbSrc(receipt) {
+  if (!receipt || thumbFailedIds.value.includes(receipt.id)) return ''
+  return receiptThumbUrl(receipt)
+}
+
+function onThumbError(receipt) {
+  if (receipt && !thumbFailedIds.value.includes(receipt.id)) {
+    thumbFailedIds.value.push(receipt.id)
+  }
+}
+
 // 状态机：active 可增删票据；grouped 禁增删；pushed 只读；archived 归档
 const editable = computed(() => trip.value?.status === 'active')
 
@@ -203,7 +218,13 @@ const dash = (v) => (v == null || v === '' ? '—' : v)
           class="receipt-item" :class="{ used: r.status === 'used' }"
         >
           <div class="ri-thumb">
-            <img v-if="r.imageUrl" :src="r.imageUrl" alt="">
+            <img
+              v-if="thumbSrc(r)"
+              :src="thumbSrc(r)"
+              loading="lazy"
+              alt=""
+              @error="onThumbError(r)"
+            >
             <span v-else>🧾</span>
           </div>
           <div class="ri-info">

@@ -6,7 +6,7 @@ import { COUNTRIES } from '@/config/countries'
 import { useReceiptStore } from '@/stores/receipt'
 import { useTripStore } from '@/stores/trip'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
-import { api, ERP_MODE } from '@/services/api'
+import { api, ERP_MODE, receiptThumbUrl } from '@/services/api'
 import MultiSelectPicker from '@/components/common/MultiSelectPicker.vue'
 import ExpenseTypePicker from '@/components/common/ExpenseTypePicker.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
@@ -77,6 +77,22 @@ function clearAllQuery() {
 }
 
 // 本地汇率台账已下线：卡片只展示票据确认时存下的人民币总价
+
+// 缩略图：列表接口不返回图片字段，统一在这里按票据 id 取原图
+// 加载失败后记下这张票，回退成占位图标，避免列表出现裂图
+const thumbFailedIds = ref([])
+
+function thumbSrc(receipt) {
+  if (!receipt || thumbFailedIds.value.includes(receipt.id)) return ''
+  return receiptThumbUrl(receipt)
+}
+
+function onThumbError(receipt) {
+  if (receipt && !thumbFailedIds.value.includes(receipt.id)) {
+    thumbFailedIds.value.push(receipt.id)
+  }
+}
+
 onMounted(async () => {
   receiptStore.fetchReceipts(true)
   tripStore.fetchTrips()
@@ -458,7 +474,13 @@ async function retryOne(r) {
         @touchcancel="cancelPress"
       >
         <div class="rc-thumb">
-          <img v-if="r.imageUrl" :src="r.imageUrl" alt="">
+          <img
+            v-if="thumbSrc(r)"
+            :src="thumbSrc(r)"
+            loading="lazy"
+            alt=""
+            @error="onThumbError(r)"
+          >
           <span v-else>🧾</span>
           <span v-if="selectionMode" class="rc-check" :class="{ on: selectedIds.includes(r.id) }">
             {{ selectedIds.includes(r.id) ? '✓' : '' }}
