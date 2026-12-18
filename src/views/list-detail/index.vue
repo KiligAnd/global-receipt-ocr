@@ -5,7 +5,7 @@ import { showToast, showConfirmDialog } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import { fmtRmb, fmtMoney, fmtTs } from '@/utils/format'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
-import { api, ERP_MODE } from '@/services/api'
+import { api } from '@/services/api'
 import { REIMBURSE_TYPES } from '@/services/contract'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 
@@ -15,12 +15,10 @@ const typeStore = useConsumptionTypeStore()
 
 const list = ref(null)
 const loadError = ref('')
-const review = ref(null) // 审核意见（待审核/已审核时展示）
 const exporting = ref(false)
 const reimburseType = ref('RBSM006')
 const pushTypeShow = ref(false)
 const pushing = ref(false)
-const withdrawing = ref(false)
 const pushInfo = ref(null)
 const reimburseActions = REIMBURSE_TYPES.map((t) => ({ name: t.label, code: t.code }))
 
@@ -44,59 +42,8 @@ onMounted(async () => {
 async function load() {
   try {
     list.value = await api.getList(route.params.id)
-    if (['pending_review', 'approved', 'rejected'].includes(list.value.status)) {
-      review.value = await api.reviewDetail(list.value.id).catch(() => null)
-    }
   } catch (e) {
     loadError.value = e.message || '清单不存在'
-  }
-}
-
-// 推送 BIP：一次生成 n 张账单 + 1 张报销单，全成功才算成功
-async function pushBip() {
-  if (pushing.value) return
-  try {
-    await showConfirmDialog({
-      title: '推送 BIP？',
-      message: `将为清单内 ${list.value.itemCount} 张票据生成账单，并生成 1 张${bipName.value}。推送成功后生成 BIP 账单与报销单。`,
-      confirmButtonText: '推送',
-      cancelButtonText: '取消',
-    })
-  } catch { return }
-  pushing.value = true
-  try {
-    const r = await api.pushListBip(list.value.id)
-    await load()
-    showToast(`推送成功：报销单 ${r.reportNo}，账单 ${r.billCount} 张`)
-  } catch (e) {
-    await load()
-    showToast(e.message || '推送失败')
-  } finally {
-    pushing.value = false
-  }
-}
-
-// 收回 BIP：删除对应报销单与账单，全部成功后才回滚本地
-async function withdrawBip() {
-  if (withdrawing.value) return
-  try {
-    await showConfirmDialog({
-      title: '收回 BIP 单据？',
-      message: `将删除 BIP 中的 1 张报销单与对应账单，BIP 里手工修改过的内容会一并丢失。收回成功后可重新编辑并推送。`,
-      confirmButtonText: '收回',
-      confirmButtonColor: '#F53F3F',
-      cancelButtonText: '取消',
-    })
-  } catch { return }
-  withdrawing.value = true
-  try {
-    const r = await api.withdrawListBip(list.value.id)
-    await load()
-    showToast(`已收回，删除账单 ${r.billCount} 张`)
-  } catch (e) {
-    showToast(e.message || '收回失败')
-  } finally {
-    withdrawing.value = false
   }
 }
 
@@ -170,10 +117,7 @@ function toggleGroup(currency) {
   else collapsedCurrencies.value.push(currency)
 }
 
-const blockCount = computed(() => review.value?.opinions?.filter((o) => o.level === 'block').length || 0)
-const warnCount = computed(() => review.value?.opinions?.filter((o) => o.level === 'warn').length || 0)
-const lastReject = computed(() => review.value?.reviews?.find((r) => r.decision === 'rejected') || null)
-// ERP 契约：按币种分组返回合计，页面不再自己算汇率
+// 按币种分组返回合计，页面不再自己算汇率
 const erpCurrencies = computed(() => list.value?.currencies || [])
 const erpRmbTotal = computed(() =>
   list.value?.totalRmb != null ? list.value.totalRmb : erpCurrencies.value.reduce((s, c) => s + (c.rmbTotal || 0), 0),
@@ -212,51 +156,7 @@ function assistText(item) {
   if (biz === 'PRIVATE') return item.projectNo || list.value?.projectNo || ''
   return item.participants || ''
 }
-// 推送提示里的单据名跟报销类型走：差旅费用报销单 / 报账单-对私
-const bipName = computed(() => {
-  const biz = list.value?.bizType || 'TRAVEL'
-  return typeStore.bizTypes.find((b) => b.code === biz)?.bipName || '差旅费用报销单'
-})
-
 // 明细里的辅助信息由 assistText 统一处理，不再单独维护金额与辅助信息函数
-
-// 提交审核：提交后票据立即锁定，财务只做审核
-async function submitReview() {
-  try {
-    await showConfirmDialog({
-      title: '提交审核？',
-      message: '提交后清单进入待审核，关联票据立即锁定为已使用。',
-      confirmButtonText: '提交审核',
-      cancelButtonText: '取消',
-    })
-  } catch { return }
-  try {
-    list.value = await api.submitList(list.value.id)
-    await load()
-    showToast('已提交审核')
-  } catch (e) {
-    // 有阻断项时把第一条原因告诉用户
-    showToast(e.message || '提交失败')
-  }
-}
-
-// 收回审核：回到保存状态继续修改
-async function recallReview() {
-  try {
-    await showConfirmDialog({
-      title: '收回审核？',
-      message: '收回后清单回到保存状态，可继续修改后再提交。',
-      confirmButtonText: '收回',
-      cancelButtonText: '取消',
-    })
-  } catch { return }
-  try {
-    list.value = await api.recallList(list.value.id)
-    showToast('已收回，清单回到保存状态')
-  } catch (e) {
-    showToast(e.message || '收回失败')
-  }
-}
 
 // 打印：仅调用浏览器打印；BIP 清单没有打印状态接口，不做落库
 function confirmPrint() {
@@ -324,7 +224,7 @@ async function removeList() {
             <div class="ld-meta-cell">🏷️ 报销类型：{{ bizLabel }}</div>
             <div class="ld-meta-cell">📅 创建日期：{{ fmtTs(list.createdAt) }}</div>
             <div class="ld-meta-cell">🧾 票据张数：{{ list.items.length }}张</div>
-            <div v-if="ERP_MODE" class="ld-meta-cell">💰 人民币合计：{{ fmtRmb(erpRmbTotal) }}</div>
+            <div class="ld-meta-cell">💰 人民币合计：{{ fmtRmb(erpRmbTotal) }}</div>
           </div>
           <div v-if="list.projectNo">🔖 项目或课题号：{{ list.projectNo }}</div>
           <div v-if="list.trips && list.trips.length">🧳 来源行程：{{ list.trips.map(t => t.title).join('、') }}</div>
@@ -338,28 +238,6 @@ async function removeList() {
       </div>
 
       <!-- 分币种合计已合并进下方明细表：每种币种一个分组，组内小计，避免同一份数据展示两次 -->
-
-      <!-- 审核信息：意见计数与驳回原因 -->
-      <div v-if="!ERP_MODE && review && (blockCount || warnCount || lastReject)" class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center">
-          <span style="font-size:13px;font-weight:600">审核意见</span>
-          <span style="font-size:12px">
-            <span v-if="blockCount" class="badge badge-danger">阻断 {{ blockCount }}</span>
-            <span v-if="warnCount" class="badge badge-warning" style="margin-left:6px">关注 {{ warnCount }}</span>
-          </span>
-        </div>
-        <div v-if="lastReject" style="margin-top:8px;font-size:12px;color:var(--danger)">
-          驳回原因：{{ lastReject.rejectNote || lastReject.rejectCode }}
-        </div>
-        <div
-          v-for="op in review.opinions.slice(0, 6)"
-          :key="op.id"
-          style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border-light);font-size:12px"
-        >
-          <div :style="{ color: op.level === 'block' ? 'var(--danger)' : 'var(--warning)', fontWeight: 600 }">{{ op.title }}</div>
-          <div style="color:var(--text-secondary);margin-top:2px">{{ op.detail }}</div>
-        </div>
-      </div>
 
       <div class="biz-table-wrap">
         <table class="biz-table">
@@ -423,49 +301,24 @@ async function removeList() {
       </div>
 
       <div class="upload-actions no-print">
-        <template v-if="ERP_MODE">
-          <button
-            v-if="['draft', 'rejected'].includes(list.status)"
-            class="btn btn-primary"
-            :disabled="pushing"
-            @click="pushTypeShow = true"
-          >{{ pushing ? '推送中…' : '🚀 推送 BIP' }}</button>
-          <button v-if="list.status === 'pushed'" class="btn btn-outline" disabled>已推送 {{ pushInfo?.reimburseNo || '' }}</button>
-        </template>
-        <template v-else>
-          <button v-if="list.status === 'draft'" class="btn btn-primary" @click="submitReview()">📤 提交审核</button>
-          <button v-if="list.status === 'pending_review'" class="btn btn-outline" @click="recallReview()">↩️ 收回修改</button>
-          <button
-            v-if="list.status === 'approved' && list.pushStatus !== 'pushed'"
-            class="btn btn-primary" :disabled="pushing" @click="pushBip()"
-          >{{ pushing ? '推送中…' : '📤 推送 BIP' }}</button>
-          <button
-            v-if="list.pushStatus === 'pushed'"
-            class="btn btn-outline" :disabled="withdrawing" @click="withdrawBip()"
-          >{{ withdrawing ? '收回中…' : '↩️ 收回 BIP' }}</button>
-          <button v-if="['draft', 'rejected'].includes(list.status)" class="btn btn-outline" @click="removeList()">🗑️ 删除清单</button>
-        </template>
+        <button
+          v-if="['draft', 'rejected'].includes(list.status)"
+          class="btn btn-primary"
+          :disabled="pushing"
+          @click="pushTypeShow = true"
+        >{{ pushing ? '推送中…' : '🚀 推送 BIP' }}</button>
+        <button v-if="list.status === 'pushed'" class="btn btn-outline" disabled>已推送 {{ pushInfo?.reimburseNo || '' }}</button>
         <button class="btn btn-outline" @click="confirmPrint()">🖨️ 打印清单</button>
         <button class="btn btn-outline" :disabled="exporting" @click="exportDetail()">
           {{ exporting ? '导出中…' : '⬇️ 导出明细' }}
         </button>
       </div>
 
-      <div v-if="!ERP_MODE && list.status === 'approved' && list.pushStatus === 'not_pushed'" class="card no-print text-center text-secondary" style="padding:10px">
-        💡 审核通过：可推送 BIP 生成账单与报销单；票据在提交审核时已锁定
-      </div>
-      <div v-else-if="!ERP_MODE && list.pushStatus === 'pushed'" class="card no-print text-center text-secondary" style="padding:10px">
-        💡 已推送 BIP：如需修改，先「收回 BIP」删除单据，再编辑重推
-      </div>
-
-      <div v-else-if="list.status === 'draft'" class="card no-print text-center text-secondary" style="padding:10px">
-        💡 保存状态：票据已被本清单占用，但状态不变；删除清单即可释放
-      </div>
-      <div v-else-if="!ERP_MODE && list.status === 'pending_review'" class="card no-print text-center text-secondary" style="padding:10px">
-        💡 待审核：关联票据已锁定为已使用，等待财务审核
+      <div v-if="list.status === 'draft'" class="card no-print text-center text-secondary" style="padding:10px">
+        💡 保存状态：票据已被本清单占用，但状态不变
       </div>
       <div v-else-if="list.status === 'rejected'" class="card no-print text-center text-secondary" style="padding:10px">
-        💡 已驳回：按驳回原因修改后可重新提交审核
+        💡 已驳回：按驳回原因修改后可重新推送
       </div>
     </div>
 

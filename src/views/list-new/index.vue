@@ -11,7 +11,6 @@ import { useReceiptStore } from '@/stores/receipt'
 import { useExpenseListStore } from '@/stores/expenseList'
 import { useTripStore } from '@/stores/trip'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
-import { ERP_MODE } from '@/services/api'
 
 const route = useRoute()
 const router = useRouter()
@@ -69,13 +68,8 @@ function openTripSheet() {
   tripSheetShow.value = true
 }
 function toggleDraftTrip(id) {
-  // ERP 创建清单只接收一个来源行程，这里按单选处理；本地模式保留多选
-  if (ERP_MODE) {
-    draftTripIds.value = [id]
-    return
-  }
-  const i = draftTripIds.value.indexOf(id)
-  i >= 0 ? draftTripIds.value.splice(i, 1) : draftTripIds.value.push(id)
+  // 创建接口只接收一个来源行程，这里按单选处理
+  draftTripIds.value = [id]
 }
 
 // 用所选行程带出筛选：国家取第一个行程，日期取所有行程的并集（仍可手动改）
@@ -266,11 +260,9 @@ function buildPayload() {
     bizType: bizType.value,
     currency: bizType.value === 'PRIVATE' ? currencyOf(filters.value.country) : undefined,
     country: filters.value.country,
-    tripIds: selectedTripIds.value.length ? selectedTripIds.value : null, // 来源行程；ERP 只取第一个
-    // ERP 创建接口只收票据 ID，逐票备注不提交；本地模式保留备注
-    items: items.value.map(({ receiptId, rate, rmb, remark }) => (
-      ERP_MODE ? { receiptId, rate, rmb } : { receiptId, rate, rmb, remark }
-    )),
+    tripIds: selectedTripIds.value.length ? selectedTripIds.value : null, // 来源行程，接口只取第一个
+    // 创建接口只收票据 ID，逐票备注不提交
+    items: items.value.map(({ receiptId, rate, rmb }) => ({ receiptId, rate, rmb })),
   }
 }
 
@@ -338,7 +330,7 @@ function goToStep(target) {
         </div>
         <div class="card" style="margin-bottom:10px">
           <div class="form-group" style="margin-bottom:0">
-            <label class="form-label">关联行程（{{ ERP_MODE ? '单选' : '可多选' }}，确定后自动带出国家/日期并进入下一步）</label>
+            <label class="form-label">关联行程（单选，确定后自动带出国家/日期并进入下一步）</label>
             <input
               class="form-input" readonly
               :value="tripSummary"
@@ -445,7 +437,7 @@ function goToStep(target) {
         <div class="biz-table-wrap">
           <table class="biz-table">
             <thead>
-              <tr><th>日期</th><th>明细</th><th>总价</th><th>汇率</th><th>人民币</th><th v-if="!ERP_MODE">备注</th></tr>
+              <tr><th>日期</th><th>明细</th><th>总价</th><th>汇率</th><th>人民币</th></tr>
             </thead>
             <tbody>
               <tr v-for="it in items" :key="it.receiptId">
@@ -454,19 +446,17 @@ function goToStep(target) {
                 <td class="tnum">{{ isTravel ? fmtMoney(it.totalPrice, it.currency) : fmtForeign(it.totalPrice, filters.country) }}</td>
                 <td class="tnum">{{ it.rate ?? '—' }}</td>
                 <td class="tnum" style="color:var(--primary);font-weight:600">{{ it.rate ? fmtRmb(it.rmb) : '—' }}</td>
-                <td v-if="!ERP_MODE"><input v-model="it.remark" type="text" placeholder="备注"></td>
               </tr>
               <tr class="total-row">
                 <td colspan="2">合计</td>
                 <td class="tnum">{{ isTravel ? '多币种' : fmtForeign(foreignTotal, filters.country) }}</td>
                 <td></td>
                 <td class="tnum" style="color:var(--primary)">{{ fmtRmb(rmbTotal) }}</td>
-                <td v-if="!ERP_MODE"></td>
               </tr>
             </tbody>
           </table>
         </div>
-        <div v-if="ERP_MODE" class="form-hint">ERP 创建接口只接收票据，逐票备注暂不支持</div>
+        <div class="form-hint">创建接口只接收票据，逐票备注暂不支持</div>
 
         <div class="fixed-bottom-bar">
           <div style="font-size:13px">
@@ -490,14 +480,14 @@ function goToStep(target) {
     <van-popup v-model:show="tripSheetShow" position="bottom" round style="max-width:420px;left:50%;transform:translateX(-50%)">
       <div class="trip-sheet">
         <div class="ts-head">
-          <span class="ts-title">选择行程（{{ ERP_MODE ? '单选' : '可多选' }}）</span>
+          <span class="ts-title">选择行程（单选）</span>
           <button class="ts-close" type="button" @click="tripSheetShow = false">✕</button>
         </div>
         <div v-if="!tripStore.trips.length" class="ts-empty">暂无行程，请先在「我的行程」创建</div>
         <div v-else class="ts-list">
           <label v-for="t in tripStore.trips" :key="t.id" class="check-row">
             <input
-              :type="ERP_MODE ? 'radio' : 'checkbox'"
+              type="radio"
               :checked="draftTripIds.includes(t.id)"
               @change="toggleDraftTrip(t.id)"
             >

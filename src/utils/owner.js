@@ -1,5 +1,3 @@
-const ERP_MODE = import.meta.env.VITE_ERP_MODE === '1'
-
 const OWNER_KEY = 'ocr_owner_id'
 const MOBILE_KEY = 'ocr_owner_mobile'
 const PROFILE_KEY = 'ocr_owner_profile'
@@ -43,13 +41,4 @@ export const ownerStorage = {
     write(MOBILE_KEY, '')
     write(PROFILE_KEY, '')
   },
-}
-
-export function withOwnerParam(url, ownerId) {
-  if (!ERP_MODE || !url || typeof url !== 'string') return url
-  if (!url.startsWith('/api/')) return url
-  const id = ownerId || ownerStorage.get()
-  if (!id) return url
-  if (/[?&]ownerId=/.test(url)) return url
-  return `${url}${url.includes('?') ? '&' : '?'}ownerId=${encodeURIComponent(id)}`
 }

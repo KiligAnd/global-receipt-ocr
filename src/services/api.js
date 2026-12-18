@@ -1,35 +1,25 @@
-// 统一API客户端：{success, data, error} 契约
-// 产品化：JWT注入、401自动登出跳登录页
-// ERP 模式：VITE_API_BASE 指向 BIP 网关；不填则走同源 / vite proxy
+// 业务接口客户端：浏览器直连 BIP 网关
+// 职责：路径与参数的业务语义、字段视图转换；传输与鉴权在 services/gateway.js
 import {
   detailsToItems,
   listToView,
   newRequestId,
-  normalizeApiError,
   receiptToView,
   toErpExpenseType,
   toMinor,
   tripToView,
 } from './contract'
-import { ownerStorage, withOwnerParam } from '@/utils/owner'
 import { normalizeConsumptionCatalog } from '@/config/expenseTypes'
-
-const TOKEN_KEY = 'ocr_token'
-const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
-// ERP 模式：票据、行程、清单都走 BIP 网关（本地由 BFF 代管令牌）
-export const ERP_MODE = import.meta.env.VITE_ERP_MODE === '1'
-const OWNER_PATH_RE = /^\/api\/(?:receipts|trips|lists|files|voucher\/recognition|voucher\/receipt|invoice\/receipt)([/?]|$)/
-const OWNER_MOBILE = String(import.meta.env.VITE_OWNER_MOBILE || '').trim()
+import { gatewayRequest, gatewayUrl, resolveGatewayUrl } from './gateway'
 
 let currencyDigits = null
-let ownerPromise = null
 
 // 金额精度取 BIP 币种表，取不到时按 contract 内置表兜底
 async function ensureCurrencyDigits() {
   if (currencyDigits) return currencyDigits
   currencyDigits = {}
   try {
-    const list = await request('/api/meta/currencies')
+    const list = await gatewayRequest('/api/meta/currencies')
     for (const c of list || []) currencyDigits[c.code] = c.moneyDigit
   } catch {
     /* 字典不可用时用内置精度 */
@@ -37,61 +27,13 @@ async function ensureCurrencyDigits() {
   return currencyDigits
 }
 
-export const authStorage = {
-  get: () => localStorage.getItem(TOKEN_KEY),
-  set: (t) => (t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY)),
-}
-
-function gotoLogin() {
-  authStorage.set(null)
-  if (!location.hash.startsWith('#/login')) {
-    location.hash = '#/login'
-  }
-}
-
-function notInErp() {
-  throw new Error('该功能尚未接入测试环境接口')
-}
-
-function configuredMobile() {
-  return OWNER_MOBILE || ownerStorage.getMobile()
-}
-
-async function ensureOwnerId() {
-  if (!ERP_MODE) return ''
-  const mobile = configuredMobile()
-  const cached = ownerStorage.get()
-  const cachedMobile = ownerStorage.getMobile()
-  if (cached && (!mobile || !cachedMobile || cachedMobile === mobile)) return cached
-  if (cached) ownerStorage.clearOwner()
-  if (ownerPromise) return ownerPromise
-  ownerPromise = (async () => {
-    if (!mobile) throw new Error('未配置测试手机号：请在 .env.local 设置 VITE_OWNER_MOBILE')
-    const d = await request('/api/users/by-mobile', { method: 'POST', body: { mobile } })
-    const ownerId = d?.ownerId
-    if (!ownerId) throw new Error('用户信息接口未返回 ownerId，请确认后端版本已部署')
-    ownerStorage.set(ownerId)
-    ownerStorage.setMobile(mobile)
-    ownerStorage.setProfile(d)
-    return ownerId
-  })().finally(() => {
-    ownerPromise = null
-  })
-  return ownerPromise
-}
-
-function appendOwner(path, ownerId) {
-  if (!ownerId || /[?&]ownerId=/.test(path)) return path
-  return `${path}${path.includes('?') ? '&' : '?'}ownerId=${encodeURIComponent(ownerId)}`
-}
-
-// ERP 列表接口都是分页返回的，而页面全部在前端做筛选
+// 列表接口都是分页返回的，而页面全部在前端做筛选
 // 只取第一页会让超出单页的数据静默消失，这里按页拉完；最多 10 页，避免接口不认分页时无限请求
 async function fetchAllPages(path, pageSize) {
   const rows = []
   const maxPages = 10
   for (let page = 1; page <= maxPages; page++) {
-    const data = await request(`${path}?page=${page}&pageSize=${pageSize}`)
+    const data = await gatewayRequest(`${path}?page=${page}&pageSize=${pageSize}`)
     const items = Array.isArray(data?.items) ? data.items : []
     rows.push(...items)
     // 少于单页条数说明已经是最后一页
@@ -135,114 +77,36 @@ function normalizeBatchJob(d) {
   }
 }
 
-async function request(path, { method = 'GET', body, timeout, ifMatch, requestId } = {}) {
-  let target = path
-  if (ERP_MODE && OWNER_PATH_RE.test(path)) {
-    target = appendOwner(path, await ensureOwnerId())
-  }
-  const ctrl = new AbortController()
-  const timer = timeout ? setTimeout(() => ctrl.abort(), timeout) : null
-  const token = authStorage.get()
-  const headers = {}
-  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData
-  if (body && !isFormData) headers['Content-Type'] = 'application/json'
-  if (token) headers['Authorization'] = `Bearer ${token}`
-  if (method !== 'GET' && method !== 'HEAD') headers['X-Request-Id'] = requestId || newRequestId()
-  if (ifMatch != null) headers['If-Match'] = String(ifMatch)
-  let res
-  try {
-    res = await fetch(`${API_BASE}${target}`, {
-      method,
-      headers,
-      body: body ? (isFormData ? body : JSON.stringify(body)) : undefined,
-      signal: ctrl.signal,
-    })
-  } catch (e) {
-    throw new Error(e?.name === 'AbortError' ? '请求超时，请重试' : '网络异常，请确认API服务已启动')
-  } finally {
-    if (timer) clearTimeout(timer)
-  }
-  if (res.status === 401) {
-    gotoLogin()
-    throw new Error('登录已过期，请重新登录')
-  }
-  let json = null
-  try {
-    json = await res.json()
-  } catch {
-    /* 非JSON响应 */
-  }
-  if (!res.ok || !json || json.success === false) {
-    // 带上业务错误码与附加数据，页面据此决定是提示还是弹重复票据对比
-    const err = normalizeApiError(json, res.status)
-    if (err.code === 'OWNER_INVALID') ownerStorage.clearOwner()
-    throw err
-  }
-  return json.data
-}
-
 export const api = {
-  // ===== 认证（转发Java） =====
-  sendCode: (email) => request('/api/auth/code', { method: 'POST', body: { email } }),
-  login: (email, code) => request('/api/auth/login', { method: 'POST', body: { email, code } }),
-  register: (payload) => request('/api/auth/register', { method: 'POST', body: payload }),
-  logout: () => request('/api/auth/logout', { method: 'POST', body: {} }),
-
-  // ===== 变更单（我的/企业审批箱/平台审批箱） =====
-  myChanges: (status) => request(`/api/changes/my${status ? `?status=${status}` : ''}`),
-  tenantChanges: (status) => request(`/api/tenant/changes${status ? `?status=${status}` : ''}`),
-  tenantChangeDetail: (id) => request(`/api/tenant/changes/${id}`),
-  tenantApprove: (id, comment) => request(`/api/tenant/changes/${id}/approve`, { method: 'POST', body: { comment } }),
-  tenantReject: (id, comment) => request(`/api/tenant/changes/${id}/reject`, { method: 'POST', body: { comment } }),
-  platformChanges: (status) => request(`/api/platform/changes${status ? `?status=${status}` : ''}`),
-  platformChangeDetail: (id) => request(`/api/platform/changes/${id}`),
-  platformApprove: (id, applyTo, comment) =>
-    request(`/api/platform/changes/${id}/approve`, { method: 'POST', body: { applyTo, comment } }),
-  platformReject: (id, comment) => request(`/api/platform/changes/${id}/reject`, { method: 'POST', body: { comment } }),
-
-  // ===== 租户成员 =====
-  tenantUsers: () => request('/api/tenant/users'),
-  tenantCreateUser: (email) => request('/api/tenant/users', { method: 'POST', body: { email } }),
-
   // ===== 基础字典 =====
-  // 消费类型字典：ERP 模式走新识别接口，并转成页面现有的 {value,label,category}
+  // 消费类型字典：新识别接口下发的 catalog 转成页面现有的 {value,label,category}
   consumptionTypes: async () => {
-    if (!ERP_MODE) return request('/api/meta/consumption-types')
-    const data = await request('/api/voucher/consumption-types')
+    const data = await gatewayRequest('/api/voucher/consumption-types')
     return normalizeConsumptionCatalog(data)
   },
   checkConsumptionType: (bizType, code) =>
-    request(`/api/voucher/consumption-types/check?bizType=${encodeURIComponent(bizType)}&code=${encodeURIComponent(code)}`),
-  exchangeRate: (currency, date) => request(
-    ERP_MODE
-      ? `/api/voucher/exchange-rate?currency=${encodeURIComponent(currency)}&date=${encodeURIComponent(date)}`
-      : `/api/meta/exchange-rate?currency=${encodeURIComponent(currency)}&date=${encodeURIComponent(date)}`,
-  ),
+    gatewayRequest(`/api/voucher/consumption-types/check?bizType=${encodeURIComponent(bizType)}&code=${encodeURIComponent(code)}`),
+  exchangeRate: (currency, date) =>
+    gatewayRequest(`/api/voucher/exchange-rate?currency=${encodeURIComponent(currency)}&date=${encodeURIComponent(date)}`),
 
-  // ===== 本地BFF：票据 =====
-  listReceipts: async (query = '') => {
-    if (!ERP_MODE) return request(`/api/receipts${query}`)
+  // ===== 票据 =====
+  listReceipts: async () => {
     const digits = await ensureCurrencyDigits()
     const rows = await fetchAllPages('/api/receipts', 200)
     return rows.map((r) => receiptToView(r, digits))
   },
   getReceipt: async (id) => {
-    const d = await request(`/api/receipts/${id}`)
-    return ERP_MODE ? receiptToView(d, await ensureCurrencyDigits()) : d
+    const d = await gatewayRequest(`/api/receipts/${id}`)
+    return receiptToView(d, await ensureCurrencyDigits())
   },
-  // 识别管线（上传即入库）：暂存queued → 逐张识别 → 确认核算（each=true每张一票）
-  stageReceipts: (data) =>
-    ERP_MODE ? notInErp() : request('/api/receipts/stage', { method: 'POST', body: data, timeout: 60000 }),
-  recognizeReceipt: (id) =>
-    ERP_MODE ? notInErp() : request(`/api/receipts/${id}/recognize`, { method: 'POST', body: {}, timeout: 60000 }),
   retryReceipt: async (id) => {
-    const d = await request(`/api/receipts/${id}/retry`, { method: 'POST', body: {} })
-    return ERP_MODE ? receiptToView(d, await ensureCurrencyDigits()) : d
+    const d = await gatewayRequest(`/api/receipts/${id}/retry`, { method: 'POST', body: {} })
+    return receiptToView(d, await ensureCurrencyDigits())
   },
   confirmReceipt: async (id, data = {}) => {
-    if (!ERP_MODE) return request(`/api/receipts/${id}/confirm`, { method: 'PUT', body: data })
     const digits = await ensureCurrencyDigits()
     const currency = data.currency || 'CNY'
+    // 先更新票据字段，再调确认接口；两步都走网关，失败时页面提示需重试确认
     const body = {}
     if (data.date != null) body.billDate = data.date
     if (data.desc != null) body.description = data.desc
@@ -259,16 +123,13 @@ export const api = {
       body.items = data.items
     }
     if (Object.keys(body).length) {
-      await request(`/api/receipts/${id}`, { method: 'PUT', body })
+      await gatewayRequest(`/api/receipts/${id}`, { method: 'PUT', body })
     }
     const requestId = encodeURIComponent(newRequestId())
-    const d = await request(`/api/receipts/${id}/confirm?requestId=${requestId}`, { method: 'POST', body: {} })
+    const d = await gatewayRequest(`/api/receipts/${id}/confirm?requestId=${requestId}`, { method: 'POST', body: {} })
     return receiptToView(d?.receipt, digits)
   },
   batchConfirmReceipts: async (ids, payload = {}) => {
-    if (!ERP_MODE) {
-      return request('/api/receipts/batch-confirm', { method: 'POST', body: { ids, ...payload } })
-    }
     const digits = await ensureCurrencyDigits()
     const ok = []
     const failed = []
@@ -279,7 +140,7 @@ export const api = {
     for (const id of ids) {
       try {
         const requestId = encodeURIComponent(newRequestId())
-        const d = await request(`/api/receipts/${id}/confirm?requestId=${requestId}`, {
+        const d = await gatewayRequest(`/api/receipts/${id}/confirm?requestId=${requestId}`, {
           method: 'POST',
           body,
         })
@@ -290,28 +151,23 @@ export const api = {
     }
     return { ok, failed }
   },
-  // ERP 契约单张与批量共用一个删除接口，页面不用区分
+  // 单张与批量共用一个删除接口，页面不用区分
   deleteReceipt: (id) =>
-    ERP_MODE
-      ? request('/api/receipts/delete', { method: 'POST', body: { ids: [id] } })
-      : request(`/api/receipts/${id}`, { method: 'DELETE' }),
+    gatewayRequest('/api/receipts/delete', { method: 'POST', body: { ids: [id] } }),
   deleteReceipts: (ids) =>
-    ERP_MODE
-      ? request('/api/receipts/delete', { method: 'POST', body: { ids } })
-      : request('/api/receipts', { method: 'DELETE', body: { ids } }),
-  // ===== 本地BFF：清单 =====
-  listLists: async (summary = false) => {
-    if (!ERP_MODE) return request(`/api/lists${summary ? '?summary=1' : ''}`)
+    gatewayRequest('/api/receipts/delete', { method: 'POST', body: { ids } }),
+
+  // ===== 费用清单 =====
+  listLists: async () => {
     const rows = await fetchAllPages('/api/lists', 100)
     return rows.map(listToView)
   },
   getList: async (id) => {
-    const d = await request(`/api/lists/${id}`)
-    return ERP_MODE ? listToView(d) : d
+    const d = await gatewayRequest(`/api/lists/${id}`)
+    return listToView(d)
   },
   createList: async (data) => {
-    if (!ERP_MODE) return request('/api/lists', { method: 'POST', body: data })
-    // 页面按明细传 items，ERP 契约只收票据 ID；网关同路径判重，新建走 /create
+    // 页面按明细传 items，接口只收票据 ID；网关同路径判重，新建走 /create
     const payload = {
       title: data.title,
       bizType: data.bizType,
@@ -319,11 +175,10 @@ export const api = {
       tripId: data.tripId || (Array.isArray(data.tripIds) && data.tripIds.length ? data.tripIds[0] : null),
       receiptIds: data.receiptIds || (data.items || []).map((it) => it.receiptId).filter(Boolean),
     }
-    const d = await request('/api/lists/create', { method: 'POST', body: payload })
+    const d = await gatewayRequest('/api/lists/create', { method: 'POST', body: payload })
     return listToView(d)
   },
   updateList: async (id, data, ifMatch) => {
-    if (!ERP_MODE) return request(`/api/lists/${id}`, { method: 'PUT', body: data, ifMatch })
     const payload = {
       title: data.title,
       bizType: data.bizType,
@@ -331,37 +186,25 @@ export const api = {
       receiptIds: data.receiptIds || (data.items || []).map((it) => it.receiptId).filter(Boolean),
     }
     const qs = ifMatch != null ? `?ifMatch=${ifMatch}` : ''
-    const d = await request(`/api/lists/${id}/update${qs}`, { method: 'PUT', body: payload, ifMatch })
+    const d = await gatewayRequest(`/api/lists/${id}/update${qs}`, { method: 'PUT', body: payload, ifMatch })
     return listToView(d)
   },
-  submitList: (id) =>
-    ERP_MODE ? notInErp() : request(`/api/lists/${id}/submit`, { method: 'POST', body: {} }),
-  recallList: (id) =>
-    ERP_MODE ? notInErp() : request(`/api/lists/${id}/recall`, { method: 'POST', body: {} }),
-  deleteList: (id) =>
-    request(ERP_MODE ? `/api/lists/${id}/delete` : `/api/lists/${id}`, { method: 'DELETE' }),
-  // BIP 推送与收回：一次推送 = n 张账单 + 1 张报销单
-  pushListBip: (id) =>
-    ERP_MODE ? notInErp() : request(`/api/lists/${id}/push-bip`, { method: 'POST', body: {}, timeout: 120000 }),
-  withdrawListBip: (id) =>
-    ERP_MODE ? notInErp() : request(`/api/lists/${id}/withdraw-bip`, { method: 'POST', body: {}, timeout: 120000 }),
-  // 导出由浏览器直接下载（服务端生成 Excel，文件名固定为清单编号，重复导出覆盖）
-  listExportUrl: (id) => withOwnerParam(`/api/lists/${id}/export`),
+  deleteList: (id) => gatewayRequest(`/api/lists/${id}/delete`, { method: 'DELETE' }),
+  // 导出由浏览器直接下载：URL 需要带令牌与 ownerId（<a download> 无法带 Header）
+  listExportUrl: (id) => gatewayUrl(`/api/lists/${id}/export`),
 
-  // ===== 本地BFF：行程 =====
+  // ===== 行程 =====
   listTrips: async () => {
-    if (!ERP_MODE) return request('/api/trips')
     const digits = await ensureCurrencyDigits()
-    const page = await request('/api/trips?page=1&pageSize=100')
+    const page = await gatewayRequest('/api/trips?page=1&pageSize=100')
     return (page?.items || []).map((t) => tripToView(t, digits))
   },
   getTrip: async (id) => {
-    const d = await request(`/api/trips/${id}`)
-    return ERP_MODE ? tripToView(d, await ensureCurrencyDigits()) : d
+    const d = await gatewayRequest(`/api/trips/${id}`)
+    return tripToView(d, await ensureCurrencyDigits())
   },
   createTrip: async (data) => {
-    if (!ERP_MODE) return request('/api/trips', { method: 'POST', body: data })
-    // 页面按单个国家录入，ERP 契约收国家数组
+    // 页面按单个国家录入，接口收国家数组
     const payload = {
       title: data.title,
       purpose: data.purpose,
@@ -369,11 +212,10 @@ export const api = {
       dateTo: data.dateTo,
       countries: data.countries || (data.country ? [data.country] : []),
     }
-    const d = await request('/api/trips/create', { method: 'POST', body: payload })
+    const d = await gatewayRequest('/api/trips/create', { method: 'POST', body: payload })
     return tripToView(d, await ensureCurrencyDigits())
   },
   updateTrip: async (id, data) => {
-    if (!ERP_MODE) return request(`/api/trips/${id}`, { method: 'PUT', body: data })
     const payload = {
       title: data.title,
       purpose: data.purpose,
@@ -381,40 +223,30 @@ export const api = {
       dateTo: data.dateTo,
       countries: data.countries || (data.country ? [data.country] : []),
     }
-    const d = await request(`/api/trips/${id}/update`, { method: 'PUT', body: payload })
+    const d = await gatewayRequest(`/api/trips/${id}/update`, { method: 'PUT', body: payload })
     return tripToView(d, await ensureCurrencyDigits())
   },
   archiveTrip: async (id) => {
-    const d = await request(`/api/trips/${id}/archive`, { method: 'POST', body: {} })
-    return ERP_MODE ? tripToView(d, await ensureCurrencyDigits()) : d
+    const d = await gatewayRequest(`/api/trips/${id}/archive`, { method: 'POST', body: {} })
+    return tripToView(d, await ensureCurrencyDigits())
   },
-  deleteTrip: (id) => request(ERP_MODE ? `/api/trips/${id}/delete` : `/api/trips/${id}`, { method: 'DELETE' }),
+  deleteTrip: (id) => gatewayRequest(`/api/trips/${id}/delete`, { method: 'DELETE' }),
   addTripReceipts: (id, receiptIds) =>
-    request(`/api/trips/${id}/receipts`, { method: 'POST', body: { receiptIds } }),
-  removeTripReceipt: (id, receiptId) => request(`/api/trips/${id}/receipts/${receiptId}`, { method: 'DELETE' }),
+    gatewayRequest(`/api/trips/${id}/receipts`, { method: 'POST', body: { receiptIds } }),
+  removeTripReceipt: (id, receiptId) => gatewayRequest(`/api/trips/${id}/receipts/${receiptId}`, { method: 'DELETE' }),
 
-  // ===== 本地BFF：财务审核 =====
-  reviewQueue: () => (ERP_MODE ? notInErp() : request('/api/reviews/queue')),
-  reviewDetail: (listId) => (ERP_MODE ? notInErp() : request(`/api/reviews/lists/${listId}`)),
-  reviewDecision: (listId, data) =>
-    ERP_MODE ? notInErp() : request(`/api/reviews/lists/${listId}/decision`, { method: 'POST', body: data }),
-  rejectReasons: () => (ERP_MODE ? notInErp() : request('/api/reviews/reject-reasons')),
-
-  resetDemo: () => (ERP_MODE ? notInErp() : request('/api/reset-demo', { method: 'POST', body: {} })),
-
-  // ===== 新识别接口（UAT 网关 /ocr/receipt） =====
+  // ===== 识别（新接口） =====
   recognizeVoucher: async (file, { fileName = 'receipt.jpg', timeout = 240000 } = {}) => {
     const form = new FormData()
     form.append('file', file, fileName)
-    return request('/api/voucher/recognition', { method: 'POST', body: form, timeout })
+    return gatewayRequest('/api/voucher/recognition', { method: 'POST', body: form, timeout })
   },
   saveRecognizedReceipt: async (payload, { requestId } = {}) => {
     const rid = requestId || newRequestId()
-    const d = await request(`/api/invoice/receipt?requestId=${encodeURIComponent(rid)}`, {
+    const d = await gatewayRequest(`/api/invoice/receipt?requestId=${encodeURIComponent(rid)}`, {
       method: 'POST',
       body: payload,
       timeout: 60000,
-      requestId: rid,
     })
     return {
       ...d,
@@ -424,7 +256,7 @@ export const api = {
     }
   },
   receiptImageUrl: (receiptId, page = 1) =>
-    withOwnerParam(`/api/voucher/receipt/${encodeURIComponent(receiptId)}/images/${page}`),
+    gatewayUrl(`/api/voucher/receipt/${encodeURIComponent(receiptId)}/images/${page}`),
   submitRecognitionBatch: (files, { clientKeys, clientBatchId } = {}) => {
     const form = new FormData()
     for (const file of files) {
@@ -434,17 +266,17 @@ export const api = {
       form.append('clientKeys', typeof clientKeys === 'string' ? clientKeys : JSON.stringify(clientKeys))
     }
     if (clientBatchId) form.append('clientBatchId', clientBatchId)
-    return request('/api/voucher/recognition/batch', { method: 'POST', body: form, timeout: 240000 })
+    return gatewayRequest('/api/voucher/recognition/batch', { method: 'POST', body: form, timeout: 240000 })
       .then(normalizeBatchSubmit)
   },
   getRecognitionBatch: (jobId) =>
-    request(`/api/voucher/recognition/batch/${encodeURIComponent(jobId)}`).then(normalizeBatchJob),
+    gatewayRequest(`/api/voucher/recognition/batch/${encodeURIComponent(jobId)}`).then(normalizeBatchJob),
   getRecognitionBatchItem: (jobId, index) =>
-    request(`/api/voucher/recognition/batch/${encodeURIComponent(jobId)}/items/${index}`),
+    gatewayRequest(`/api/voucher/recognition/batch/${encodeURIComponent(jobId)}/items/${index}`),
   getLatestRecognitionBatch: () =>
-    request('/api/voucher/recognition/batch/latest').then(normalizeBatchJob),
+    gatewayRequest('/api/voucher/recognition/batch/latest').then(normalizeBatchJob),
   cancelRecognitionBatch: (jobId) =>
-    request(`/api/voucher/recognition/batch/${encodeURIComponent(jobId)}/cancel`, { method: 'DELETE' }),
+    gatewayRequest(`/api/voucher/recognition/batch/${encodeURIComponent(jobId)}/cancel`, { method: 'DELETE' }),
   submitPdfRecognition: (file, {
     fileName = 'receipt.pdf',
     clientPdfKey,
@@ -458,37 +290,40 @@ export const api = {
     if (clientBatchId) form.append('clientBatchId', clientBatchId)
     if (crop != null) form.append('crop', String(crop))
     if (splitId) form.append('splitId', splitId)
-    return request('/api/voucher/recognition/pdf', { method: 'POST', body: form, timeout: 240000 })
+    return gatewayRequest('/api/voucher/recognition/pdf', { method: 'POST', body: form, timeout: 240000 })
       .then(normalizeBatchSubmit)
   },
   splitPdf: (file, { fileName = 'receipt.pdf', crop = 'true' } = {}) => {
     const form = new FormData()
     form.append('pdf', file, fileName)
     if (crop != null) form.append('crop', String(crop))
-    return request('/api/voucher/recognition/pdf/split', { method: 'POST', body: form, timeout: 240000 })
+    return gatewayRequest('/api/voucher/recognition/pdf/split', { method: 'POST', body: form, timeout: 240000 })
       .then((d) => (d ? { ...d, splitId: d.splitId ?? d.split_id ?? '' } : d))
   },
   pdfSplitPageUrl: (splitId, page = 1) =>
-    withOwnerParam(`/api/voucher/recognition/pdf/split/${encodeURIComponent(splitId)}/pages/${page}`),
+    gatewayUrl(`/api/voucher/recognition/pdf/split/${encodeURIComponent(splitId)}/pages/${page}`),
   deletePdfSplit: (splitId) =>
-    request(`/api/voucher/recognition/pdf/split/${encodeURIComponent(splitId)}/delete`, { method: 'DELETE' }),
+    gatewayRequest(`/api/voucher/recognition/pdf/split/${encodeURIComponent(splitId)}/delete`, { method: 'DELETE' }),
 
-  // ===== 清单推送（BIP 契约） =====
+  // ===== 清单推送 =====
   pushList: (id, data, ifMatch) =>
-    request(`/api/lists/${id}/push${ERP_MODE && ifMatch != null ? `?ifMatch=${ifMatch}` : ''}`, {
+    gatewayRequest(`/api/lists/${id}/push${ifMatch != null ? `?ifMatch=${ifMatch}` : ''}`, {
       method: 'POST',
       body: data,
       ifMatch,
       timeout: 60000,
     }),
-  listPushStatus: (id) => request(`/api/lists/${id}/push-status`),
+  listPushStatus: (id) => gatewayRequest(`/api/lists/${id}/push-status`),
 }
 
 // 列表、首页、行程详情共用的缩略图地址
-// 列表接口只返回轻量字段，不带图片信息；ERP 模式按票据 id 取第 1 页原图，本地模式沿用接口给的 /uploads 地址
+// 接口返回的 /api/files/xxx 是网关相对路径，需按网关基址补全并带上令牌
 export function receiptThumbUrl(receipt) {
   if (!receipt) return ''
-  if (receipt.imageUrl) return receipt.imageUrl
-  if (ERP_MODE && receipt.id) return api.receiptImageUrl(receipt.id, 1)
+  if (receipt.imageUrl) return resolveGatewayUrl(receipt.imageUrl)
+  if (receipt.id) return api.receiptImageUrl(receipt.id, 1)
   return ''
 }
+
+// 页面里其他来自接口的图片地址（多段预览、失败回退）统一走这里解析
+export const resolveImageUrl = resolveGatewayUrl

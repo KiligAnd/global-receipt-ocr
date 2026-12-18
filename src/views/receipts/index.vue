@@ -6,7 +6,7 @@ import { COUNTRIES } from '@/config/countries'
 import { useReceiptStore } from '@/stores/receipt'
 import { useTripStore } from '@/stores/trip'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
-import { api, ERP_MODE } from '@/services/api'
+import { api } from '@/services/api'
 import { fmtRmb } from '@/utils/format'
 import MultiSelectPicker from '@/components/common/MultiSelectPicker.vue'
 import ExpenseTypePicker from '@/components/common/ExpenseTypePicker.vue'
@@ -160,13 +160,14 @@ const typeLabel = computed(() => {
 // ===== 卡片展示 =====
 
 // 卡片只展示人民币，口径与详情页“人民币总价”一致：
-//   1) 优先用票据确认时算好并存下的 totalRmb
+//   1) 旧 BFF 数据用确认时存下的 totalRmb
 //   2) 已入清单但没存总价时用清单金额
-//   3) 都没有就显示破折号（本地汇率台账已下线，不再现算）
+//   3) 直连 BIP 时接口只返回 amountCny（contract 已把最小单位换算成元），作为主口径
+//   4) 都没有就显示破折号（本地汇率台账已下线，不再现算）
 function rmbOf(r) {
-  if (r.total == null) return '—'
   if (r.totalRmb != null) return fmtRmb(r.totalRmb)
   if (r.listRmb != null) return fmtRmb(r.listRmb)
+  if (r.amountCny != null) return fmtRmb(r.amountCny)
   return '—'
 }
 
@@ -413,7 +414,7 @@ async function retryOne(r) {
 
           <div v-if="r.status === 'failed'" class="rc-fail">
             <span class="rc-fail-text">{{ r.failReason || '识别失败' }}</span>
-            <button v-if="!ERP_MODE" class="rc-retry" type="button" @click.stop="retryOne(r)">
+            <button class="rc-retry" type="button" @click.stop="retryOne(r)">
               {{ retryingId === r.id ? '提交中…' : '重试' }}
             </button>
           </div>
@@ -481,14 +482,6 @@ async function retryOne(r) {
       cancel-text="取消"
       description="选择要归入的行程（仅进行中的行程）"
       @select="(a) => batchAssign(a.tripId)"
-    />
-
-    <!-- 单张归入行程 -->
-    <van-action-sheet
-      v-model:show="tripSheetShow"
-      :actions="tripActions"
-      cancel-text="取消"
-      @select="onTripSelect"
     />
   </div>
 </template>

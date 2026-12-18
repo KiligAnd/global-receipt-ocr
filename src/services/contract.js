@@ -1,7 +1,6 @@
 // 接口契约适配层
 // 作用：新契约（V1.4 / ERP）与现有页面字段之间的唯一转换点
 // 原则：页面不直接认后端枚举，只认这里导出的常量与转换函数
-import { withOwnerParam } from '@/utils/owner'
 import { CURRENCY_DIGITS } from '@/utils/format'
 import { CATEGORY_DEFAULT_CODE, EXPENSE_TYPES, consumptionRule } from '@/config/expenseTypes'
 
@@ -192,8 +191,9 @@ export function receiptToView(r, digitsMap = {}) {
     expenseTypeRaw: r.expenseType ?? null,
     status: RECEIPT_STATUS_TO_UI[r.receiptStatus] || r.status,
     rate: r.rate != null ? Number(r.rate) : r.rate,
-    imageUrl: withOwnerParam(imageUrl),
-    imageUrls: imageUrls.map((url) => withOwnerParam(url)),
+    // 图片地址保持接口原样（/api/files/xxx），由页面用 resolveImageUrl 补网关基址与令牌
+    imageUrl,
+    imageUrls,
     imageMime: r.images?.[0]?.mime ?? r.imageMime ?? null,
     imageMimes: r.images?.map((x) => x.mime) ?? r.imageMimes ?? [],
   }

@@ -1,52 +1,28 @@
 <script setup>
-import { onUnmounted, ref } from 'vue'
+import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { showToast, showSuccessToast } from 'vant'
-import { useAuthStore } from '@/stores/auth'
+import { loginByMobile } from '@/services/gateway'
 
 const router = useRouter()
 const route = useRoute()
-const auth = useAuthStore()
 
-const email = ref('')
-const code = ref('')
-const sending = ref(false)
+// 开发期用 .env 的 VITE_OWNER_MOBILE 预填，正式使用时由业务员输入
+const mobile = ref(String(import.meta.env.VITE_OWNER_MOBILE || ''))
 const logging = ref(false)
-const countdown = ref(0)
-let timer = null
 
-onUnmounted(() => timer && clearInterval(timer))
-
-async function sendCode() {
-  const e = email.value.trim()
-  if (!e || sending.value || countdown.value > 0) return
-  if (!/^[\w.+-]+@[\w-]+(\.[\w-]+)+$/.test(e)) return showToast('请输入正确的邮箱地址')
-  sending.value = true
-  try {
-    await auth.sendCode(e)
-    showSuccessToast('验证码已发送，请到邮箱查收')
-    countdown.value = 60
-    timer = setInterval(() => {
-      if (--countdown.value <= 0) clearInterval(timer)
-    }, 1000)
-  } catch (err) {
-    showToast(err.message)
-  } finally {
-    sending.value = false
-  }
-}
-
+// 手机号直接换 ownerId：后端不会自动建用户，未开通的手机号会提示联系管理员
 async function login() {
-  const e = email.value.trim()
-  const c = code.value.trim()
-  if (!e || !c) return showToast('请输入邮箱和验证码')
+  const phone = mobile.value.trim()
+  if (!/^1\d{10}$/.test(phone)) return showToast('请输入正确的 11 位手机号')
+  if (logging.value) return
   logging.value = true
   try {
-    await auth.login(e, c)
+    await loginByMobile(phone)
     showSuccessToast('登录成功')
     router.replace(route.query.redirect || '/')
-  } catch (err) {
-    showToast(err.message)
+  } catch (e) {
+    showToast(e.message || '登录失败，请稍后重试')
   } finally {
     logging.value = false
   }
@@ -58,50 +34,28 @@ async function login() {
     <div class="card login-card">
       <div class="login-logo">🧾</div>
       <div class="login-title">境外票据处理小助手</div>
-      <div class="login-sub">邮箱验证码登录 · 无需密码</div>
+      <div class="login-sub">手机号登录 · 无需密码</div>
 
       <div class="form-group" style="margin-top: 22px">
-        <label class="form-label">邮箱</label>
+        <label class="form-label">手机号</label>
         <input
-          v-model="email"
+          v-model="mobile"
           class="form-input"
-          type="email"
-          placeholder="注册时使用的邮箱"
-          @keyup.enter="sendCode"
+          type="tel"
+          inputmode="numeric"
+          maxlength="11"
+          placeholder="请输入已开通账号的手机号"
+          @keyup.enter="login"
         >
-      </div>
-
-      <div class="form-group code-field">
-        <div style="flex: 1; min-width: 0">
-          <label class="form-label">验证码</label>
-          <input
-            v-model="code"
-            class="form-input"
-            inputmode="numeric"
-            maxlength="6"
-            placeholder="邮箱收到的6位验证码"
-            @keyup.enter="login"
-          >
-        </div>
-        <button
-          class="btn btn-outline btn-send"
-          :disabled="sending || countdown > 0"
-          @click="sendCode"
-        >
-          {{ countdown > 0 ? `${countdown}s` : sending ? '发送中' : '获取验证码' }}
-        </button>
       </div>
 
       <button class="btn btn-primary btn-lg" :disabled="logging" @click="login">
         {{ logging ? '登录中...' : '登 录' }}
       </button>
 
-      <div class="login-links">
-        <span @click="router.push('/register')">没有账号？立即注册</span>
+      <div class="login-hint">
+        仅支持已开通账号的手机号；没有账号请联系管理员开通
       </div>
-    </div>
-    <div class="text-center" style="color: var(--text-tertiary); font-size: 12px">
-      新邮箱注册后首次验证码登录即完成邮箱验证
     </div>
   </div>
 </template>
@@ -126,22 +80,11 @@ async function login() {
   text-align: center;
   margin-top: 4px;
 }
-.code-field {
-  display: flex;
-  gap: 10px;
-  align-items: flex-end;
-}
-.btn-send {
-  flex-shrink: 0;
-  min-width: 96px;
-  padding: 9px 10px;
-  font-size: 13px;
-}
-.login-links {
-  text-align: center;
+.login-hint {
   margin-top: 14px;
-  font-size: 13px;
-  color: var(--primary);
-  cursor: pointer;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-tertiary);
+  text-align: center;
 }
 </style>

@@ -1,11 +1,11 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { showToast, showConfirmDialog } from 'vant'
+import { showToast } from 'vant'
 import { useExpenseListStore } from '@/stores/expenseList'
 import { useTripStore } from '@/stores/trip'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
-import { api, ERP_MODE } from '@/services/api'
+import { api } from '@/services/api'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import FloatAddButton from '@/components/common/FloatAddButton.vue'
 import { fmtDateTime, fmtRmb, fmtTs } from '@/utils/format'
@@ -50,9 +50,7 @@ function runQuery() {
 const STATUS_OPTIONS = [
   { text: '全部状态', value: 'all' },
   { text: '保存', value: 'draft' },
-  { text: '待审核', value: 'pending_review' },
   { text: '已驳回', value: 'rejected' },
-  { text: '审核通过', value: 'approved' },
   { text: '已推送', value: 'pushed' },
 ]
 
@@ -193,25 +191,6 @@ function rejectText(l) {
 }
 
 // ===== 卡片操作 =====
-async function submitList(l) {
-  try {
-    await showConfirmDialog({
-      title: '提交审核？',
-      message: '提交后清单进入待审核，关联票据立即锁定为已使用。',
-      confirmButtonText: '提交',
-      cancelButtonText: '取消',
-    })
-  } catch { return }
-  try {
-    await api.submitList(l.id)
-    await listStore.fetchLists(true)
-    showToast('已提交审核')
-  } catch (e) {
-    // 有阻断项时后端会返回第一条原因
-    showToast(e.message || '提交失败')
-  }
-}
-
 function exportList(l) {
   const a = document.createElement('a')
   a.href = api.listExportUrl(l.id)
@@ -307,14 +286,11 @@ function printList(l) {
         <div class="lc-foot">
           <span class="lc-time">{{ cardTime(l) }}</span>
           <span class="lc-badges">
-            <button v-if="!ERP_MODE && l.status === 'draft'" class="lc-btn" type="button" @click.stop="submitList(l)">提交审核</button>
-            <button v-else-if="ERP_MODE && l.status === 'draft'" class="lc-btn" type="button" @click.stop="openDetail(l)">查看</button>
-            <button v-else-if="l.status === 'approved'" class="lc-btn" type="button" @click.stop="exportList(l)">导出</button>
+            <button v-if="l.status === 'draft'" class="lc-btn" type="button" @click.stop="openDetail(l)">查看</button>
             <button v-else-if="l.status === 'rejected'" class="lc-btn danger" type="button" @click.stop="openDetail(l)">去修改</button>
-            <button v-else-if="l.status === 'pending_review'" class="lc-btn" type="button" @click.stop="openDetail(l)">查看进度</button>
             <button v-else-if="l.status === 'pushed'" class="lc-btn" type="button" @click.stop="openDetail(l)">查看单据</button>
             <button
-              v-if="['draft', 'pending_review'].includes(l.status)"
+              v-if="l.status === 'draft'"
               class="lc-btn"
               type="button"
               @click.stop="printList(l)"

@@ -6,7 +6,7 @@ import { COUNTRIES } from '@/config/countries'
 import CountryPicker from '@/components/common/CountryPicker.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import { fmtRmb } from '@/utils/format'
-import { api, ERP_MODE } from '@/services/api'
+import { api, resolveImageUrl } from '@/services/api'
 import {
   isDuplicateInvoiceError,
   isRequestIdConflict,
@@ -52,13 +52,13 @@ const segFallback = ref({})
 const segUrls = computed(() => sourceSegUrls.value.map((url, index) => {
   const r = receipt.value
   if (r?.id && !r.draft && /^\/api\/files\//.test(url)) return api.receiptImageUrl(r.id, index + 1)
-  return url
+  return resolveImageUrl(url)
 }))
 const segSrc = (index) => segFallback.value[index] || segUrls.value[index] || ''
 function onSegError(index) {
   const fallback = sourceSegUrls.value[index]
   if (fallback && fallback !== segUrls.value[index]) {
-    segFallback.value = { ...segFallback.value, [index]: fallback }
+    segFallback.value = { ...segFallback.value, [index]: resolveImageUrl(fallback) }
   }
 }
 const firstUrl = computed(() => segFallback.value[0] || segUrls.value[0] || null)
@@ -80,7 +80,6 @@ const form = reactive({
   participants: '',
   projectNo: '',
 })
-const reRecognizing = ref(false)
 const submitting = ref(false)
 const showTypePicker = ref(false)
 const showCountryPicker = ref(false)
@@ -346,7 +345,7 @@ const reviewStatus = computed(() => {
 })
 const REVIEW_BAR = {
   PASS: { cls: 'pass', text: '✓ 识别清晰，字段完整，可直接确认' },
-  WARNING: { cls: 'warn', text: '⚠ 识别存在需核对项，请逐项确认后提交' },
+  WARNING: { cls: 'warn', text: '⚠ 识别疑似存在需要核对项，请逐项确认后提交' },
   MANUAL_REVIEW: { cls: 'danger', text: '✋ 建议人工复核：请核对票面并修正异常字段' },
 }
 const reviewBar = computed(() => REVIEW_BAR[reviewStatus.value] || null)
@@ -644,24 +643,6 @@ const diffNote = computed(() => {
   return `明细价税合计与票面总额相差 ${shownGap.value}，请核对是否有遗漏明细`
 })
 
-// 重新识别：服务端读库内图集重识别（queued管线），完成后刷新表单与明细
-async function reRecognize() {
-  if (readonly.value) return showToast('已入库票据不可重新识别')
-  if (!receipt.value || reRecognizing.value) return
-  reRecognizing.value = true
-  try {
-    const updated = await api.recognizeReceipt(receipt.value.id)
-    receipt.value = updated
-    receiptStore.applyReceipt(updated)
-    applyDraft()
-    showToast('重新识别完成')
-  } catch (e) {
-    showToast(e.message || '识别失败')
-  } finally {
-    reRecognizing.value = false
-  }
-}
-
 // 票据切换/刷新（批量推进下一张或重新识别后）：表单与明细重置为该张识别结果
 function applyDraft() {
   const r = ocr.value
@@ -709,7 +690,6 @@ function applyDraft() {
 }
 
 async function checkConsumptionType() {
-  if (!ERP_MODE) return true
   const code = typeStore.codeOf(form.expenseType)
   if (!code || !form.bizType) return true
   try {
@@ -960,18 +940,10 @@ async function confirmReceipt() {
         </span>
       </div>
 
-      <!-- 已入库票据：只保留编号与所属行程，人民币统一看顶部“人民币总价” -->
-      <div v-if="readonly" class="card fade-up">
+      <!-- 已入库且已归集行程时，仅补充所属行程；人民币统一看顶部“人民币总价” -->
+      <div v-if="readonly && tripName" class="card fade-up">
         <div class="detail-item">
-          <span class="di-label">票据编号</span><span class="di-value tnum">{{ receipt.num }}</span>
-        </div>
-        <div v-if="tripName" class="detail-item">
           <span class="di-label">所属行程</span><span class="di-value" style="color:var(--primary)">{{ tripName }}</span>
-        </div>
-        <div style="font-size:11px;color:var(--text-tertiary);padding-top:8px">
-          {{ canEdit
-            ? '可点下方「修改」重新编辑；加入清单后需先在清单中移出才能改'
-            : '已入库票据只读查看；已加入清单或已使用的票据不能修改' }}
         </div>
       </div>
 
@@ -1175,7 +1147,7 @@ async function confirmReceipt() {
         <template v-else-if="readonly">
           <button v-if="canEdit" class="btn btn-primary" @click="startEdit">✏️ 修改</button>
           <button
-            v-if="!ERP_MODE && receipt.status === 'failed'"
+            v-if="receipt.status === 'failed'"
             class="btn btn-outline"
             :disabled="retrying"
             @click="retryRecognize"
@@ -1193,9 +1165,6 @@ async function confirmReceipt() {
           >🗑️ 删除票据</button>
         </template>
         <template v-else>
-          <button v-if="!ERP_MODE" class="btn btn-outline" :disabled="reRecognizing" @click="reRecognize">
-            {{ reRecognizing ? '识别中…' : '重新识别' }}
-          </button>
           <button class="btn btn-primary" :disabled="submitting" @click="confirmReceipt">确认并核算</button>
         </template>
       </div>

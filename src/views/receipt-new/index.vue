@@ -8,7 +8,7 @@ import {
   blobToDataUrl, dataUrlToBlob, fileToCompressedDataUrl, fileToDataUrl, isAcceptedFile, isPdfDataUrl, isPdfFile,
   isPdfUrl, MAX_UPLOAD_BYTES, stitchDataUrls,
 } from '@/utils/image'
-import { api, ERP_MODE } from '@/services/api'
+import { api } from '@/services/api'
 import { recognitionToDraft } from '@/services/contract'
 import { waitForRecognitionJob } from '@/services/recognition'
 import { useReceiptStore } from '@/stores/receipt'
@@ -20,7 +20,6 @@ const receiptStore = useReceiptStore()
 const country = ref('PH')
 const SEGMENT_LIMIT = 5
 const images = ref([])          // 压缩后的dataURL数组（顺序=拼接顺序 top→bottom）
-const staged = ref(null)        // 已暂存的queued票据（识别失败重试不重复暂存；图片变更时重置）
 const recognizing = ref(false)
 const countryPickerShow = ref(false)
 const uploadExt = ref('jpg')
@@ -55,8 +54,7 @@ async function onPickImage(e) {
     }
     images.value = [await fileToDataUrl(picked[0])]
     uploadExt.value = 'pdf'
-    staged.value = null
-    showToast(ERP_MODE ? '已添加 PDF（按页识别）' : '已添加 PDF（多页按同一张票据识别）')
+    showToast('已添加 PDF（按页识别）')
     return
   }
 
@@ -73,38 +71,21 @@ async function onPickImage(e) {
   const urls = await Promise.all(picked.slice(0, remain).map((f) => fileToCompressedDataUrl(f, 1280, 0.85)))
   images.value.push(...urls)
   uploadExt.value = 'jpg'
-  staged.value = null // 图片已变更：下次识别将重新暂存（原queued票据留存票据库可重试）
   showToast(`已添加${urls.length}张（共${images.value.length}张分段）`)
 }
 
 function removeImage(i) {
   images.value.splice(i, 1)
-  staged.value = null
 }
 
-// 开始识别（识别管线：上传即入库）：暂存queued票据 → 服务端识别流转 → 进确认页
-// 识别失败票据保持queued，重试只走识别不重复暂存
+// 开始识别：上传后调用识别服务，识别结果进确认页再写入 BIP
 async function startRecognize() {
   if (!images.value.length || recognizing.value) return
   recognizing.value = true
   try {
-    if (ERP_MODE) {
-      await startErpRecognize()
-      return
-    }
-    let receipt = staged.value
-    if (!receipt) {
-      const d = await api.stageReceipts({ images: images.value, country: country.value, each: false })
-      receipt = d.receipts[0]
-      staged.value = receipt
-      receiptStore.applyReceipt(receipt)
-    }
-    receipt = await api.recognizeReceipt(receipt.id)
-    receiptStore.applyReceipt(receipt)
-    receiptStore.startConfirm(receipt.id)
-    router.push('/receipt/confirm')
+    await startErpRecognize()
   } catch (e) {
-    showToast(e.message || '识别失败，可重试（票据已暂存）')
+    showToast(e.message || '识别失败，请重试')
   } finally {
     recognizing.value = false
   }
@@ -209,7 +190,7 @@ function uploadFileName(blob) {
           <div class="upload-hint">支持 JPG / PNG / BMP / PDF，单个文件最大10MB</div>
           <div class="upload-hint">长票据可分段拍摄，最多5张，按添加顺序拼接</div>
           <div class="upload-hint">
-            {{ ERP_MODE ? 'PDF 只能单独上传，会按页识别并逐页确认' : 'PDF 只能单独上传，多页会按同一张票据识别' }}
+            PDF 只能单独上传，会按页识别并逐页确认
           </div>
         </div>
         <!-- 分段缩略图（横滑，序号=拼接顺序 top→bottom） -->
@@ -228,11 +209,11 @@ function uploadFileName(blob) {
 
       <div class="form-hint">未选国家也没关系，识别结果会以票面为准自动更正。</div>
 
-      <div v-if="ERP_MODE" class="upload-hint" style="padding:0 2px 10px">
+      <div class="upload-hint" style="padding:0 2px 10px">
         上传后调用识别服务，确认票据信息后再写入 BIP 库
       </div>
       <button class="btn btn-primary btn-lg" :disabled="!images.length" @click="startRecognize">
-        {{ ERP_MODE ? '⬆️ 上传并识别' : '🔍 开始识别' }}
+        ⬆️ 上传并识别
       </button>
     </div>
 
