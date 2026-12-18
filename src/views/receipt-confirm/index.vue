@@ -10,7 +10,6 @@ import { api, ERP_MODE } from '@/services/api'
 import {
   isDuplicateInvoiceError,
   isRequestIdConflict,
-  newRequestId,
   receiptDraftToSavePayload,
 } from '@/services/contract'
 import { useReceiptStore } from '@/stores/receipt'
@@ -831,8 +830,9 @@ async function confirmReceipt() {
         participants: bizType.value === 'TRAVEL' ? form.participants.trim() : null,
         autoConfirm: true,
       })
-      if (!receipt.value.saveRequestId) receipt.value.saveRequestId = newRequestId()
-      const saved = await saveDraftReceipt(payload, receipt.value.saveRequestId)
+      // 幂等键由 store 统一管理：同一次识别结果重试复用同一个，刷新后也不会变
+      const requestId = receiptStore.ensureDraftRequestId()
+      const saved = await saveDraftReceipt(payload, requestId)
       if (!saved) return
       const savedId = saved.receiptId || saved.receipt_id
       if (!savedId) throw new Error('保存成功但未返回票据编号')

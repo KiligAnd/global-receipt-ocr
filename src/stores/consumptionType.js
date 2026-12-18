@@ -1,29 +1,21 @@
 import { defineStore } from 'pinia'
 import { api } from '@/services/api'
-import { CATEGORY_DEFAULT_CODE, EXPENSE_TYPES, typeInfo } from '@/config/expenseTypes'
+import { CATEGORY_DEFAULT_CODE, EXPENSE_TYPES, consumptionRule, typeInfo } from '@/config/expenseTypes'
 
-// 接口不可用时的兜底：沿用本地 7 个类别名，保证下拉框不为空
-// bizType/group 同时给出兜底值，保证离线时报销类型过滤仍可用
-const FALLBACK_GROUP = {
-  lodging: '住宿费',
-  meal: '生活费',
-  transport: '交通费',
-  communication: '杂费',
-  living: '生活费',
-  material: '材料费',
-  other: '杂费',
-}
-
-const FALLBACK_TYPES = EXPENSE_TYPES.map((t) => ({
-  code: '',
-  value: t.label,
-  label: t.label,
-  category: t.key,
-  countryScope: 'ALL',
-  // 兜底口径：材料类归对私，其余归差旅
-  bizType: t.key === 'material' ? 'PRIVATE' : 'TRAVEL',
-  group: FALLBACK_GROUP[t.key] || '杂费',
-}))
+// 接口不可用时的兜底：沿用本地 6 个类别名，保证下拉框不为空
+// bizType/group 由 config 的映射规则统一推导，这里不再维护第二份
+const FALLBACK_TYPES = EXPENSE_TYPES.map((t) => {
+  const [bizType, group] = consumptionRule('', '', t.key)
+  return {
+    code: '',
+    value: t.label,
+    label: t.label,
+    category: t.key,
+    countryScope: 'ALL',
+    bizType,
+    group,
+  }
+})
 
 // 报销类型字典兜底（接口返回 bizTypes 时以接口为准）
 const FALLBACK_BIZ_TYPES = [
@@ -31,24 +23,15 @@ const FALLBACK_BIZ_TYPES = [
   { code: 'PRIVATE', name: '材料费', bipName: '报账单-对私' },
 ]
 
-// 类别 → 图标：交通费/住宿/生活费/杂费/材料费五类为主，餐饮与通讯沿用原图标
-const CATEGORY_ICONS = {
-  transport: '🚕', // 交通费（含用车、停车、租车、高速费、市内交通等）
-  lodging: '🏨', // 住宿
-  living: '🛒', // 生活费
-  other: '🧾', // 杂费（服务、运费、其他等）
-  material: '🔩', // 材料费（工具材料、劳保用品、广告会展）
-  meal: '🍽️', // 餐饮
-  communication: '📱', // 通讯
-}
+// 图标统一取 config 的类别配置，只有 meal（旧数据的餐饮类别）保留餐饮图标
+const CATEGORY_ICON_OVERRIDES = { meal: '🍽️' }
 
 // 消费类型 → 报销类型
-// 优先用接口下发的 bizType；接口还是旧版本（没这个字段）时按模板大类/模型类别兜底，
+// 优先用接口下发的 bizType；接口还是旧版本（没这个字段）时按 config 规则兜底，
 // 材料类一律归材料费，避免被当成差旅费
 function bizTypeOfType(type) {
   if (type.bizType) return type.bizType
-  if (type.group === '材料费') return 'PRIVATE'
-  return type.category === 'material' ? 'PRIVATE' : 'TRAVEL'
+  return consumptionRule(type.code, type.value, type.category)[0]
 }
 
 // 消费类型字典：选项来自产品后端 /voucher/consumption-types（经 BFF 转成 {value,label,category}）
@@ -67,7 +50,7 @@ export const useConsumptionTypeStore = defineStore('consumptionType', {
     // ActionSheet 用的结构：name 带图标，key=中文名
     actions: (s) => s.types.map((t) => ({
       key: t.value,
-      name: `${CATEGORY_ICONS[t.category] || '🧾'} ${t.label}`,
+      name: `${CATEGORY_ICON_OVERRIDES[t.category] || typeInfo(t.category).icon} ${t.label}`,
     })),
     names: (s) => s.types.map((t) => t.value),
   },
@@ -138,7 +121,8 @@ export const useConsumptionTypeStore = defineStore('consumptionType', {
 
     // 图标按类别取：交通费 🚕、住宿 🏨、生活费 🛒、杂费 🧾、材料费 🔩
     iconOf(value) {
-      return CATEGORY_ICONS[this.categoryOf(value)] || '🧾'
+      const category = this.categoryOf(value)
+      return CATEGORY_ICON_OVERRIDES[category] || typeInfo(category).icon
     },
 
     // 图标与徽章沿用类别配置
@@ -158,7 +142,7 @@ export const useConsumptionTypeStore = defineStore('consumptionType', {
     groupOf(value) {
       const hit = this.types.find((t) => t.value === value || t.code === String(value || '').toUpperCase())
       if (hit) return hit.group || '杂费'
-      return FALLBACK_GROUP[this.categoryOf(value)] || '杂费'
+      return consumptionRule('', '', this.categoryOf(value))[1]
     },
 
     // 某个报销类型下允许选择的消费类型

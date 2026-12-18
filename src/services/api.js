@@ -5,7 +5,6 @@ import {
   listToView,
   newRequestId,
   normalizeApiError,
-  ocrToWritebackPayload,
   receiptToView,
   toErpExpenseType,
   toMinor,
@@ -83,6 +82,21 @@ async function ensureOwnerId() {
 function appendOwner(path, ownerId) {
   if (!ownerId || /[?&]ownerId=/.test(path)) return path
   return `${path}${path.includes('?') ? '&' : '?'}ownerId=${encodeURIComponent(ownerId)}`
+}
+
+// ERP 列表接口都是分页返回的，而页面全部在前端做筛选
+// 只取第一页会让超出单页的数据静默消失，这里按页拉完；最多 10 页，避免接口不认分页时无限请求
+async function fetchAllPages(path, pageSize) {
+  const rows = []
+  const maxPages = 10
+  for (let page = 1; page <= maxPages; page++) {
+    const data = await request(`${path}?page=${page}&pageSize=${pageSize}`)
+    const items = Array.isArray(data?.items) ? data.items : []
+    rows.push(...items)
+    // 少于单页条数说明已经是最后一页
+    if (items.length < pageSize) break
+  }
+  return rows
 }
 
 function normalizeBatchAccepted(list) {
@@ -172,16 +186,6 @@ export const api = {
   login: (email, code) => request('/api/auth/login', { method: 'POST', body: { email, code } }),
   register: (payload) => request('/api/auth/register', { method: 'POST', body: payload }),
   logout: () => request('/api/auth/logout', { method: 'POST', body: {} }),
-  fetchMe: () => request('/api/auth/me'),
-
-  // ===== 提示词中心 =====
-  promptCountries: () => request('/api/prompts/countries'),
-  promptDetail: (code) => request(`/api/prompts/countries/${code}`),
-  promptVersions: (code) => request(`/api/prompts/countries/${code}/versions`),
-  promptSubmit: (code, payload) => request(`/api/prompts/countries/${code}`, { method: 'PUT', body: payload }),
-  promptReset: (code) => request(`/api/prompts/countries/${code}/reset`, { method: 'POST', body: {} }),
-  promptRollback: (code, versionId) =>
-    request(`/api/prompts/countries/${code}/rollback`, { method: 'POST', body: { versionId } }),
 
   // ===== 变更单（我的/企业审批箱/平台审批箱） =====
   myChanges: (status) => request(`/api/changes/my${status ? `?status=${status}` : ''}`),
@@ -218,14 +222,13 @@ export const api = {
   listReceipts: async (query = '') => {
     if (!ERP_MODE) return request(`/api/receipts${query}`)
     const digits = await ensureCurrencyDigits()
-    const page = await request('/api/receipts?page=1&pageSize=200')
-    return (page?.items || []).map((r) => receiptToView(r, digits))
+    const rows = await fetchAllPages('/api/receipts', 200)
+    return rows.map((r) => receiptToView(r, digits))
   },
   getReceipt: async (id) => {
     const d = await request(`/api/receipts/${id}`)
     return ERP_MODE ? receiptToView(d, await ensureCurrencyDigits()) : d
   },
-  me: () => request('/api/me'),
   // 识别管线（上传即入库）：暂存queued → 逐张识别 → 确认核算（each=true每张一票）
   stageReceipts: (data) =>
     ERP_MODE ? notInErp() : request('/api/receipts/stage', { method: 'POST', body: data, timeout: 60000 }),
@@ -256,7 +259,6 @@ export const api = {
     const d = await request(`/api/receipts/${id}/confirm?requestId=${requestId}`, { method: 'POST', body: {} })
     return receiptToView(d?.receipt, digits)
   },
-  receiptDuplicates: (id) => (ERP_MODE ? notInErp() : request(`/api/receipts/${id}/duplicates`)),
   batchConfirmReceipts: async (ids, payload = {}) => {
     if (!ERP_MODE) {
       return request('/api/receipts/batch-confirm', { method: 'POST', body: { ids, ...payload } })
@@ -282,10 +284,6 @@ export const api = {
     }
     return { ok, failed }
   },
-  batchExpenseType: (ids, expenseType) =>
-    ERP_MODE
-      ? notInErp()
-      : request('/api/receipts/batch-expense-type', { method: 'POST', body: { ids, expenseType } }),
   // ERP 契约单张与批量共用一个删除接口，页面不用区分
   deleteReceipt: (id) =>
     ERP_MODE
@@ -295,13 +293,11 @@ export const api = {
     ERP_MODE
       ? request('/api/receipts/delete', { method: 'POST', body: { ids } })
       : request('/api/receipts', { method: 'DELETE', body: { ids } }),
-  receiptHistory: (id) => request(`/api/receipts/${id}/history`),
-
   // ===== 本地BFF：清单 =====
   listLists: async (summary = false) => {
     if (!ERP_MODE) return request(`/api/lists${summary ? '?summary=1' : ''}`)
-    const page = await request('/api/lists?page=1&pageSize=100')
-    return (page?.items || []).map(listToView)
+    const rows = await fetchAllPages('/api/lists', 100)
+    return rows.map(listToView)
   },
   getList: async (id) => {
     const d = await request(`/api/lists/${id}`)
@@ -343,7 +339,6 @@ export const api = {
     ERP_MODE ? notInErp() : request(`/api/lists/${id}/push-bip`, { method: 'POST', body: {}, timeout: 120000 }),
   withdrawListBip: (id) =>
     ERP_MODE ? notInErp() : request(`/api/lists/${id}/withdraw-bip`, { method: 'POST', body: {}, timeout: 120000 }),
-  getListBip: (id) => (ERP_MODE ? notInErp() : request(`/api/lists/${id}/bip`)),
   // 导出由浏览器直接下载（服务端生成 Excel，文件名固定为清单编号，重复导出覆盖）
   listExportUrl: (id) => withOwnerParam(`/api/lists/${id}/export`),
 
@@ -467,77 +462,12 @@ export const api = {
     return request('/api/voucher/recognition/pdf/split', { method: 'POST', body: form, timeout: 240000 })
       .then((d) => (d ? { ...d, splitId: d.splitId ?? d.split_id ?? '' } : d))
   },
-  getPdfSplit: (splitId) =>
-    request(`/api/voucher/recognition/pdf/split/${encodeURIComponent(splitId)}`)
-      .then((d) => (d ? { ...d, splitId: d.splitId ?? d.split_id ?? '' } : d)),
   pdfSplitPageUrl: (splitId, page = 1) =>
     withOwnerParam(`/api/voucher/recognition/pdf/split/${encodeURIComponent(splitId)}/pages/${page}`),
   deletePdfSplit: (splitId) =>
     request(`/api/voucher/recognition/pdf/split/${encodeURIComponent(splitId)}/delete`, { method: 'DELETE' }),
 
-  // ===== V1.4 / ERP 契约（逐步替换上面的本地 BFF 方法） =====
-  // 已定：消费类型 6 类、报销单类型 3 个、清单支持多币种
-  metaConsumeTypes: () => request('/api/meta/expense-types'),
-  metaReimburseTypes: () => request('/api/meta/reimburse-types'),
-  metaCurrencies: () => request('/api/meta/currencies'),
-  metaCountries: () => request('/api/meta/countries'),
-  lookupUserByMobile: (mobile) => request('/api/users/by-mobile', { method: 'POST', body: { mobile } }),
-
-  // 上传：file 为 File/Blob，country 必填（后端据此关联币种与提示词）
-  uploadReceipt: async (file, { country, fileName = 'receipt.jpg', requestId } = {}) => {
-    const form = new FormData()
-    form.append('file', file, fileName)
-    form.append('country', country)
-    if (requestId) form.append('requestId', requestId)
-    const d = await request('/api/receipts/upload', { method: 'POST', body: form, timeout: 60000 })
-    return ERP_MODE ? receiptToView(d?.receipt || d, await ensureCurrencyDigits()) : d
-  },
-  writebackOcrResult: async (id, ocr, base, { durationMs = null } = {}) => {
-    if (!ERP_MODE) return notInErp()
-    const digits = await ensureCurrencyDigits()
-    const body = ocrToWritebackPayload(ocr, base, digits)
-    if (durationMs != null) body.durationMs = Math.max(0, Math.round(durationMs))
-    const requestId = encodeURIComponent(newRequestId())
-    const d = await request(`/api/receipts/${id}/ocr-result?requestId=${requestId}`, {
-      method: 'POST',
-      body,
-      timeout: 30000,
-    })
-    return receiptToView(d, digits)
-  },
-  // 编辑只开放 PENDING/CONFIRMED；金额按最小单位回传
-  updateReceipt: async (id, data, ifMatch) => {
-    const digits = await ensureCurrencyDigits()
-    const currency = data.currency || 'CNY'
-    const body = { ...data }
-    if (body.total != null) {
-      body.totalAmount = toMinor(body.total, currency, digits[currency])
-      delete body.total
-    }
-    if (body.expenseType) body.expenseType = toErpExpenseType(body.expenseTypeCode || body.expenseType)
-    delete body.expenseTypeCode
-    const qs = ERP_MODE && ifMatch != null ? `?ifMatch=${ifMatch}` : ''
-    const d = await request(`/api/receipts/${id}${qs}`, { method: 'PUT', body, ifMatch })
-    return ERP_MODE ? receiptToView(d, digits) : d
-  },
-  confirmReceiptV2: async (id, data = {}, ifMatch) => {
-    // 网关会丢弃自定义请求头，幂等键与版本号同时走查询参数
-    const params = []
-    if (ERP_MODE) params.push(`requestId=${encodeURIComponent(newRequestId())}`)
-    if (ERP_MODE && ifMatch != null) params.push(`ifMatch=${ifMatch}`)
-    const qs = params.length ? `?${params.join('&')}` : ''
-    const d = await request(`/api/receipts/${id}/confirm${qs}`, { method: 'POST', body: data, ifMatch })
-    if (!ERP_MODE) return d
-    const digits = await ensureCurrencyDigits()
-    return { ...d, receipt: receiptToView(d?.receipt, digits) }
-  },
-  splitReceipt: (id, pageIndexes) =>
-    request(`/api/receipts/${id}/split`, { method: 'POST', body: { pageIndexes } }),
-  mergeReceipts: (id, sourceIds) =>
-    request(`/api/receipts/${id}/merge`, { method: 'POST', body: { sourceIds } }),
-  assignReceiptTrip: (id, tripId) =>
-    request(`/api/receipts/${id}/trip`, { method: 'PUT', body: { tripId } }),
-
+  // ===== 清单推送（BIP 契约） =====
   pushList: (id, data, ifMatch) =>
     request(`/api/lists/${id}/push${ERP_MODE && ifMatch != null ? `?ifMatch=${ifMatch}` : ''}`, {
       method: 'POST',
@@ -546,7 +476,6 @@ export const api = {
       timeout: 60000,
     }),
   listPushStatus: (id) => request(`/api/lists/${id}/push-status`),
-  listAiCheck: (id) => request(`/api/lists/${id}/ai-check`),
 }
 
 // 列表、首页、行程详情共用的缩略图地址

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { showToast, showConfirmDialog } from 'vant'
 import { useExpenseListStore } from '@/stores/expenseList'
@@ -8,7 +8,8 @@ import { useConsumptionTypeStore } from '@/stores/consumptionType'
 import { api, ERP_MODE } from '@/services/api'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import FloatAddButton from '@/components/common/FloatAddButton.vue'
-import { fmtDateTime, parseTs } from '@/utils/format'
+import { fmtDateTime, fmtRmb, fmtTs } from '@/utils/format'
+import DateRangeFilter from '@/components/common/DateRangeFilter.vue'
 
 const router = useRouter()
 const listStore = useExpenseListStore()
@@ -31,15 +32,6 @@ const showCurrencyFilter = ref(false)
 // 报销类型筛选：差旅费 / 材料费
 const bizFilter = ref('all')
 const showBizFilter = ref(false)
-const showDatePop = ref(false)
-const dateDraft = reactive({ from: '', to: '' })
-
-// 年月日滚轮选择：点“开始日期/结束日期”后弹出，替代原生日期输入框
-const showDayPicker = ref(false)
-const pickerTarget = ref('from') // 当前在选的是开始日期还是结束日期
-const pickerValue = ref(['2026', '01', '01']) // van-date-picker 需要字符串数组
-const DAY_PICKER_MIN = new Date(2000, 0, 1)
-const DAY_PICKER_MAX = new Date(2035, 11, 31)
 
 onMounted(async () => {
   await listStore.fetchLists(true)
@@ -125,63 +117,10 @@ function pickCurrency(action) {
 }
 
 // ===== 日期筛选（按创建时间）=====
-const dateLabel = computed(() => {
-  if (!dateFrom.value && !dateTo.value) return '日期'
-  const short = (d) => (d ? d.slice(5) : '…')
-  return `${short(dateFrom.value)}~${short(dateTo.value)}`
-})
-
-function openDatePop() {
-  dateDraft.from = dateFrom.value
-  dateDraft.to = dateTo.value
-  showDatePop.value = true
-}
-
-function applyDate() {
-  if (dateDraft.from && dateDraft.to && dateDraft.from > dateDraft.to) {
-    return showToast('开始日期不能晚于结束日期')
-  }
-  dateFrom.value = dateDraft.from
-  dateTo.value = dateDraft.to
-  showDatePop.value = false
-}
-
-function pickQuickRange(days) {
-  const today = new Date()
-  const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-  if (days === 0) {
-    dateDraft.from = fmt(new Date(today.getFullYear(), today.getMonth(), 1))
-    dateDraft.to = fmt(today)
-    return
-  }
-  dateDraft.from = fmt(new Date(today.getTime() - (days - 1) * 86400000))
-  dateDraft.to = fmt(today)
-}
-
-// 打开滚轮：已有值就定位到已选日期，没选过默认停在今天
-function openDayPicker(target) {
-  pickerTarget.value = target
-  const current = dateDraft[target] ? new Date(`${dateDraft[target]}T00:00:00`) : new Date()
-  const base = Number.isNaN(current.getTime()) ? new Date() : current
-  pickerValue.value = [
-    String(base.getFullYear()),
-    String(base.getMonth() + 1).padStart(2, '0'),
-    String(base.getDate()).padStart(2, '0'),
-  ]
-  showDayPicker.value = true
-}
-
-// 滚轮确定：把 ['2026','12','09'] 拼回 YYYY-MM-DD 写进草稿
-function confirmDay({ selectedValues }) {
-  dateDraft[pickerTarget.value] = selectedValues.join('-')
-  showDayPicker.value = false
-}
-
-// 时间戳 → 本地日期（用于和日期区间比较）
-function localDate(ts) {
-  const d = parseTs(ts)
-  if (!d) return ''
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+// 时间戳 → YYYY-MM-DD；取不到时返回空串，避免和区间比较时被当成有效日期
+function createdDate(ts) {
+  const text = fmtTs(ts)
+  return text === '—' ? '' : text
 }
 
 // ===== 过滤（本地过滤，清单数量少）=====
@@ -196,7 +135,7 @@ const filtered = computed(() => {
 
     if (currency.value && l.currency !== currency.value) return false
     if (bizFilter.value !== 'all' && (l.bizType || 'TRAVEL') !== bizFilter.value) return false
-    const created = localDate(l.createdAt)
+    const created = createdDate(l.createdAt)
     if (dateFrom.value && created && created < dateFrom.value) return false
     if (dateTo.value && created && created > dateTo.value) return false
 
@@ -230,8 +169,6 @@ function clearAllQuery() {
 }
 
 // ===== 展示辅助 =====
-const fmtRmb = (value) => `¥${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-
 // 卡片时间：保存状态看创建时间，已提交看提交时间，驳回/通过看审核时间
 function cardTime(l) {
   const ts = l.status === 'draft'
@@ -320,9 +257,7 @@ function printList(l) {
 
     <!-- 第二行：创建日期 + 模糊查询 + 查询 -->
     <div class="query-row2">
-      <button class="date-btn" :class="{ active: !!dateFrom || !!dateTo }" type="button" @click="openDatePop">
-        <span class="date-ico">📅</span>{{ dateLabel }}
-      </button>
+      <DateRangeFilter v-model:from="dateFrom" v-model:to="dateTo" title="按创建日期筛选" />
       <input
         v-model="keyword"
         class="search-input"
@@ -427,40 +362,6 @@ function printList(l) {
       @select="pickBiz"
     />
 
-    <!-- 日期弹层（按创建时间） -->
-    <van-popup v-model:show="showDatePop" round position="bottom" style="max-width:420px;left:50%;transform:translateX(-50%)">
-      <div class="pop-body">
-        <div class="pop-title">按创建日期筛选</div>
-        <div class="quick-row">
-          <button class="af-chip" type="button" @click="pickQuickRange(7)">近7天</button>
-          <button class="af-chip" type="button" @click="pickQuickRange(30)">近30天</button>
-          <button class="af-chip" type="button" @click="pickQuickRange(0)">本月</button>
-          <button class="af-chip" type="button" @click="dateDraft.from = ''; dateDraft.to = ''">清除</button>
-        </div>
-        <div class="date-row">
-          <button class="date-pick" :class="{ empty: !dateDraft.from }" type="button" @click="openDayPicker('from')">
-            {{ dateDraft.from || '开始日期' }}
-          </button>
-          <span class="date-sep">至</span>
-          <button class="date-pick" :class="{ empty: !dateDraft.to }" type="button" @click="openDayPicker('to')">
-            {{ dateDraft.to || '结束日期' }}
-          </button>
-        </div>
-        <button class="btn btn-primary" style="width:100%;margin-top:14px" type="button" @click="applyDate">确定</button>
-      </div>
-    </van-popup>
-
-    <!-- 年月日滚轮选择（选完回到日期弹层，再点“确定”才生效） -->
-    <van-popup v-model:show="showDayPicker" round position="bottom" style="max-width:420px;left:50%;transform:translateX(-50%)">
-      <van-date-picker
-        v-model="pickerValue"
-        :title="pickerTarget === 'from' ? '选择开始日期' : '选择结束日期'"
-        :min-date="DAY_PICKER_MIN"
-        :max-date="DAY_PICKER_MAX"
-        @confirm="confirmDay"
-        @cancel="showDayPicker = false"
-      />
-    </van-popup>
   </div>
 </template>
 
@@ -524,7 +425,6 @@ function printList(l) {
   align-items: center;
   margin-bottom: 6px;
 }
-.date-btn,
 .search-btn {
   flex: none;
   height: 36px;
@@ -539,17 +439,11 @@ function printList(l) {
   gap: 4px;
   cursor: pointer;
 }
-.date-btn.active {
-  color: var(--primary);
-  border-color: var(--primary);
-  background: var(--primary-light);
-}
 .search-btn {
   color: var(--primary);
   border-color: var(--primary);
   font-weight: 600;
 }
-.date-ico { font-size: 13px; }
 .search-input {
   flex: 1;
   min-width: 0;
@@ -562,20 +456,6 @@ function printList(l) {
   color: var(--text-primary);
 }
 .search-input::placeholder { color: var(--text-tertiary); }
-
-/* ===== 日期弹层内的快捷区间按钮 ===== */
-.af-chip {
-  flex: none;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 14px;
-  border: 1px solid var(--primary);
-  background: var(--primary-light);
-  color: var(--primary);
-  font-size: 12px;
-  cursor: pointer;
-}
-.af-chip:active { opacity: 0.7; }
 
 .list-head {
   display: flex;
@@ -697,25 +577,4 @@ function printList(l) {
   border-color: var(--danger);
   color: var(--danger);
 }
-
-/* ===== 弹层 ===== */
-.pop-body { padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); }
-.pop-title { font-size: 16px; font-weight: 600; margin-bottom: 14px; }
-.quick-row { display: flex; gap: 8px; margin-bottom: 12px; }
-.date-row { display: flex; align-items: center; gap: 8px; }
-.date-sep { font-size: 12px; color: var(--text-secondary); }
-/* 日期按钮：外观与输入框一致，点击后弹出滚轮 */
-.date-pick {
-  flex: 1;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: #fff;
-  font-family: inherit;
-  font-size: 14px;
-  color: var(--text-primary);
-  text-align: left;
-  cursor: pointer;
-}
-.date-pick.empty { color: var(--text-tertiary); }
 </style>

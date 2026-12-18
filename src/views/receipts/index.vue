@@ -1,16 +1,19 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { showToast, showConfirmDialog } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import { useReceiptStore } from '@/stores/receipt'
 import { useTripStore } from '@/stores/trip'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
-import { api, ERP_MODE, receiptThumbUrl } from '@/services/api'
+import { api, ERP_MODE } from '@/services/api'
+import { fmtRmb } from '@/utils/format'
 import MultiSelectPicker from '@/components/common/MultiSelectPicker.vue'
 import ExpenseTypePicker from '@/components/common/ExpenseTypePicker.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import FloatAddButton from '@/components/common/FloatAddButton.vue'
+import DateRangeFilter from '@/components/common/DateRangeFilter.vue'
+import ReceiptThumb from '@/components/common/ReceiptThumb.vue'
 
 const router = useRouter()
 const receiptStore = useReceiptStore()
@@ -30,19 +33,10 @@ const dateTo = ref('')
 const keyword = ref('') // 输入框内容
 const appliedKeyword = ref('') // 点“查询”后才生效，避免边输边闪
 
-const showDatePop = ref(false)
 const showTypeFilter = ref(false)
 const showStatusPicker = ref(false)
 const showTripFilterPicker = ref(false)
 const showCountryFilter = ref(false)
-const dateDraft = reactive({ from: '', to: '' })
-
-// 年月日滚轮选择：点“开始日期/结束日期”后弹出，替代原生日期输入框
-const showDayPicker = ref(false)
-const pickerTarget = ref('from') // 当前在选的是开始日期还是结束日期
-const pickerValue = ref(['2026', '01', '01']) // van-date-picker 需要字符串数组
-const DAY_PICKER_MIN = new Date(2000, 0, 1)
-const DAY_PICKER_MAX = new Date(2035, 11, 31)
 
 // 输入框被清空时同步清掉已生效的查询词，避免列表还停在上一次结果
 watch(keyword, (v) => {
@@ -77,21 +71,6 @@ function clearAllQuery() {
 }
 
 // 本地汇率台账已下线：卡片只展示票据确认时存下的人民币总价
-
-// 缩略图：列表接口不返回图片字段，统一在这里按票据 id 取原图
-// 加载失败后记下这张票，回退成占位图标，避免列表出现裂图
-const thumbFailedIds = ref([])
-
-function thumbSrc(receipt) {
-  if (!receipt || thumbFailedIds.value.includes(receipt.id)) return ''
-  return receiptThumbUrl(receipt)
-}
-
-function onThumbError(receipt) {
-  if (receipt && !thumbFailedIds.value.includes(receipt.id)) {
-    thumbFailedIds.value.push(receipt.id)
-  }
-}
 
 onMounted(async () => {
   receiptStore.fetchReceipts(true)
@@ -178,68 +157,7 @@ const typeLabel = computed(() => {
   if (types.value.length === 1) return typeStore.labelOf(types.value[0])
   return `${types.value.length} 个类型`
 })
-const dateLabel = computed(() => {
-  if (!dateFrom.value && !dateTo.value) return '日期'
-  const short = (d) => (d ? d.slice(5) : '…')
-  return `${short(dateFrom.value)}~${short(dateTo.value)}`
-})
-
-function openDatePop() {
-  dateDraft.from = dateFrom.value
-  dateDraft.to = dateTo.value
-  showDatePop.value = true
-}
-
-function applyDate() {
-  if (dateDraft.from && dateDraft.to && dateDraft.from > dateDraft.to) {
-    return showToast('开始日期不能晚于结束日期')
-  }
-  dateFrom.value = dateDraft.from
-  dateTo.value = dateDraft.to
-  showDatePop.value = false
-}
-
-// 快捷区间：近7天 / 近30天 / 本月
-function pickQuickRange(days) {
-  const today = new Date()
-  if (days === 0) {
-    const first = new Date(today.getFullYear(), today.getMonth(), 1)
-    dateDraft.from = toDateText(first)
-    dateDraft.to = toDateText(today)
-    return
-  }
-  const start = new Date(today.getTime() - (days - 1) * 86400000)
-  dateDraft.from = toDateText(start)
-  dateDraft.to = toDateText(today)
-}
-
-// 日期对象 → YYYY-MM-DD（按本地时区，避免 toISOString 在月初/月末偏移一天）
-function toDateText(d) {
-  const p = (n) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
-}
-
-// 打开滚轮：已有值就定位到已选日期，没选过默认停在今天
-function openDayPicker(target) {
-  pickerTarget.value = target
-  const current = dateDraft[target] ? new Date(`${dateDraft[target]}T00:00:00`) : new Date()
-  const base = Number.isNaN(current.getTime()) ? new Date() : current
-  pickerValue.value = [
-    String(base.getFullYear()),
-    String(base.getMonth() + 1).padStart(2, '0'),
-    String(base.getDate()).padStart(2, '0'),
-  ]
-  showDayPicker.value = true
-}
-
-// 滚轮确定：把 ['2026','12','09'] 拼回 YYYY-MM-DD 写进草稿
-function confirmDay({ selectedValues }) {
-  dateDraft[pickerTarget.value] = selectedValues.join('-')
-  showDayPicker.value = false
-}
-
 // ===== 卡片展示 =====
-const rmbText = (value) => `¥${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
 // 卡片只展示人民币，口径与详情页“人民币总价”一致：
 //   1) 优先用票据确认时算好并存下的 totalRmb
@@ -247,8 +165,8 @@ const rmbText = (value) => `¥${Number(value || 0).toLocaleString(undefined, { m
 //   3) 都没有就显示破折号（本地汇率台账已下线，不再现算）
 function rmbOf(r) {
   if (r.total == null) return '—'
-  if (r.totalRmb != null) return rmbText(r.totalRmb)
-  if (r.listRmb != null) return rmbText(r.listRmb)
+  if (r.totalRmb != null) return fmtRmb(r.totalRmb)
+  if (r.listRmb != null) return fmtRmb(r.listRmb)
   return '—'
 }
 
@@ -429,9 +347,7 @@ async function retryOne(r) {
 
     <!-- 第二行：日期 + 消费类型 + 模糊查询 + 查询 -->
     <div class="query-row2">
-      <button class="date-btn" :class="{ active: !!dateFrom || !!dateTo }" type="button" @click="openDatePop">
-        <span class="date-ico">📅</span>{{ dateLabel }}
-      </button>
+      <DateRangeFilter v-model:from="dateFrom" v-model:to="dateTo" title="按票据日期筛选" />
       <button class="dd-btn row2-btn" :class="{ active: types.length > 0 }" type="button" @click="showTypeFilter = true">
         <span class="dd-text">{{ typeLabel }}</span><span class="dd-arrow">▾</span>
       </button>
@@ -443,10 +359,6 @@ async function retryOne(r) {
       >
       <button class="search-btn" type="button" @click="runQuery">查询</button>
     </div>
-
-    <!-- 第三行已并入第一行，这里保留空位由样式控制间距 -->
-
-    <!-- 已选条件不再单独占一行，筛选结果只体现在按钮文字与计数上 -->
 
     <!-- 计数 / 多选入口 -->
     <div class="list-head">
@@ -474,14 +386,7 @@ async function retryOne(r) {
         @touchcancel="cancelPress"
       >
         <div class="rc-thumb">
-          <img
-            v-if="thumbSrc(r)"
-            :src="thumbSrc(r)"
-            loading="lazy"
-            alt=""
-            @error="onThumbError(r)"
-          >
-          <span v-else>🧾</span>
+          <ReceiptThumb :receipt="r" />
           <span v-if="selectionMode" class="rc-check" :class="{ on: selectedIds.includes(r.id) }">
             {{ selectedIds.includes(r.id) ? '✓' : '' }}
           </span>
@@ -542,41 +447,6 @@ async function retryOne(r) {
 
     <FloatAddButton to="/receipt/new" />
 
-    <!-- 日期弹层 -->
-    <van-popup v-model:show="showDatePop" round position="bottom" style="max-width:420px;left:50%;transform:translateX(-50%)">
-      <div class="pop-body">
-        <div class="pop-title">按票据日期筛选</div>
-        <div class="quick-row">
-          <button class="af-chip" type="button" @click="pickQuickRange(7)">近7天</button>
-          <button class="af-chip" type="button" @click="pickQuickRange(30)">近30天</button>
-          <button class="af-chip" type="button" @click="pickQuickRange(0)">本月</button>
-          <button class="af-chip" type="button" @click="dateDraft.from = ''; dateDraft.to = ''">清除</button>
-        </div>
-        <div class="date-row">
-          <button class="date-pick" :class="{ empty: !dateDraft.from }" type="button" @click="openDayPicker('from')">
-            {{ dateDraft.from || '开始日期' }}
-          </button>
-          <span class="date-sep">至</span>
-          <button class="date-pick" :class="{ empty: !dateDraft.to }" type="button" @click="openDayPicker('to')">
-            {{ dateDraft.to || '结束日期' }}
-          </button>
-        </div>
-        <button class="btn btn-primary" style="width:100%;margin-top:14px" type="button" @click="applyDate">确定</button>
-      </div>
-    </van-popup>
-
-    <!-- 年月日滚轮选择（选完回到日期弹层，再点“确定”才生效） -->
-    <van-popup v-model:show="showDayPicker" round position="bottom" style="max-width:420px;left:50%;transform:translateX(-50%)">
-      <van-date-picker
-        v-model="pickerValue"
-        :title="pickerTarget === 'from' ? '选择开始日期' : '选择结束日期'"
-        :min-date="DAY_PICKER_MIN"
-        :max-date="DAY_PICKER_MAX"
-        @confirm="confirmDay"
-        @cancel="showDayPicker = false"
-      />
-    </van-popup>
-
     <ExpenseTypePicker v-model:show="showTypeFilter" v-model="types" />
     <!-- 状态 / 行程 / 国家：与消费类型同一套多选弹层 -->
     <MultiSelectPicker
@@ -611,15 +481,6 @@ async function retryOne(r) {
       cancel-text="取消"
       description="选择要归入的行程（仅进行中的行程）"
       @select="(a) => batchAssign(a.tripId)"
-    />
-
-    <!-- 批量改消费类型 -->
-    <van-action-sheet
-      v-model:show="showTypePicker"
-      :actions="typeActions"
-      cancel-text="取消"
-      description="调整选中票据的消费类型"
-      @select="(a) => batchChangeType(a.key)"
     />
 
     <!-- 单张归入行程 -->
@@ -699,7 +560,6 @@ async function retryOne(r) {
   align-items: center;
   margin-bottom: 6px;
 }
-.date-btn,
 .search-btn {
   flex: none;
   height: 36px;
@@ -719,12 +579,6 @@ async function retryOne(r) {
   border-color: var(--primary);
   font-weight: 600;
 }
-.date-btn.active {
-  color: var(--primary);
-  border-color: var(--primary);
-  background: var(--primary-light);
-}
-.date-ico { font-size: 13px; }
 .search-input {
   flex: 1;
   min-width: 0;
@@ -737,20 +591,6 @@ async function retryOne(r) {
   color: var(--text-primary);
 }
 .search-input::placeholder { color: var(--text-tertiary); }
-
-/* ===== 日期弹层内的快捷区间按钮 ===== */
-.af-chip {
-  flex: none;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 14px;
-  border: 1px solid var(--primary);
-  background: var(--primary-light);
-  color: var(--primary);
-  font-size: 12px;
-  cursor: pointer;
-}
-.af-chip:active { opacity: 0.7; }
 
 /* ===== 计数行 ===== */
 .list-head {
@@ -802,8 +642,7 @@ async function retryOne(r) {
   justify-content: center;
   font-size: 22px;
 }
-.rc-thumb img { width: 100%; height: 100%; object-fit: cover; }
-.rc.used .rc-thumb img { filter: grayscale(1); opacity: 0.75; }
+.rc.used .rc-thumb { filter: grayscale(1); opacity: 0.75; }
 
 .rc-check {
   position: absolute;
@@ -939,26 +778,6 @@ async function retryOne(r) {
 .bb-btn.danger { color: var(--danger); }
 .bb-ico { font-size: 17px; line-height: 1; }
 
-/* ===== 弹层通用 ===== */
-.pop-body { padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); }
-.pop-title { font-size: 16px; font-weight: 600; margin-bottom: 14px; }
-.quick-row { display: flex; gap: 8px; margin-bottom: 12px; }
-.date-row { display: flex; align-items: center; gap: 8px; }
-.date-sep { font-size: 12px; color: var(--text-secondary); }
-/* 日期按钮：外观与输入框一致，点击后弹出滚轮 */
-.date-pick {
-  flex: 1;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: #fff;
-  font-family: inherit;
-  font-size: 14px;
-  color: var(--text-primary);
-  text-align: left;
-  cursor: pointer;
-}
-.date-pick.empty { color: var(--text-tertiary); }
 .has-batch-bar { padding-bottom: 132px; }
 /* 多选时底部有批量栏，隐藏悬浮的“+”避免遮挡 */
 .has-batch-bar .btn-float { display: none; }

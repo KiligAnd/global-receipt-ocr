@@ -13,24 +13,28 @@ export function fmtForeign(n, country) {
   return c.symbol + v
 }
 
+// 币种小数位：全项目唯一来源，金额最小单位换算（元/分）与界面展示都以这里为准
+// 日元、韩元、印尼盾、越南盾、卢比没有小数位，这里若写成 2，金额会差 100 倍
+export const CURRENCY_DIGITS = {
+  CNY: 2, USD: 2, EUR: 2, GBP: 2, HKD: 2, MOP: 2, NTD: 2, AUD: 2, CAD: 2, SGD: 2, CHF: 2,
+  PHP: 2, TRY: 2, THB: 2, MYR: 2, AED: 2, SAR: 2, RUB: 2, BRL: 2, MXN: 2, ZAR: 2,
+  JPY: 0, KRW: 0, IDR: 0, VND: 0, INR: 0,
+}
+
+// 币种符号表：小数位统一从 CURRENCY_DIGITS 取，避免两张表各改一处后不一致
+const CURRENCY_SYMBOLS = {
+  CNY: '¥', USD: '$', EUR: '€', JPY: '¥', GBP: '£', PHP: '₱', TRY: '₺',
+  IDR: 'Rp', THB: '฿', VND: '₫', KRW: '₩', SGD: 'S$', MYR: 'RM', AED: 'د.إ',
+}
+
 // 币种 → 符号与小数位
 // 多币种清单里一张票一个币种，不能再靠「国家」反推币种，这里按币种代码直接格式化
-export const CURRENCY_INFO = {
-  CNY: { symbol: '¥', decimals: 2 },
-  USD: { symbol: '$', decimals: 2 },
-  EUR: { symbol: '€', decimals: 2 },
-  JPY: { symbol: '¥', decimals: 0 },
-  GBP: { symbol: '£', decimals: 2 },
-  PHP: { symbol: '₱', decimals: 2 },
-  TRY: { symbol: '₺', decimals: 2 },
-  IDR: { symbol: 'Rp', decimals: 0 },
-  THB: { symbol: '฿', decimals: 2 },
-  VND: { symbol: '₫', decimals: 0 },
-  KRW: { symbol: '₩', decimals: 0 },
-  SGD: { symbol: 'S$', decimals: 2 },
-  MYR: { symbol: 'RM', decimals: 2 },
-  AED: { symbol: 'د.إ', decimals: 2 },
-}
+export const CURRENCY_INFO = Object.fromEntries(
+  Object.entries(CURRENCY_SYMBOLS).map(([code, symbol]) => [
+    code,
+    { symbol, decimals: CURRENCY_DIGITS[code] ?? 2 },
+  ]),
+)
 
 export function fmtMoney(n, code) {
   const info = CURRENCY_INFO[code]

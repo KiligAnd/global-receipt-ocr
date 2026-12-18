@@ -2,15 +2,11 @@
 // 作用：新契约（V1.4 / ERP）与现有页面字段之间的唯一转换点
 // 原则：页面不直接认后端枚举，只认这里导出的常量与转换函数
 import { withOwnerParam } from '@/utils/owner'
-import { CATEGORY_DEFAULT_CODE, consumptionRule } from '@/config/expenseTypes'
+import { CURRENCY_DIGITS } from '@/utils/format'
+import { CATEGORY_DEFAULT_CODE, EXPENSE_TYPES, consumptionRule } from '@/config/expenseTypes'
 
 // 金额在库里按最小单位存（分/元），页面按币种小数位展示
-export const CURRENCY_DIGITS = {
-  CNY: 2, USD: 2, EUR: 2, GBP: 2, HKD: 2, MOP: 2, NTD: 2, AUD: 2, CAD: 2, SGD: 2, CHF: 2,
-  PHP: 2, TRY: 2, THB: 2, MYR: 2, AED: 2, SAR: 2, RUB: 2, BRL: 2, MXN: 2, ZAR: 2,
-  JPY: 2, KRW: 0, IDR: 0, VND: 0, INR: 0,
-}
-
+// 币种小数位统一放在 utils/format，这里不再单独维护一份，避免日元等零小数币种换算错位
 export function currencyDigits(currency, digits) {
   if (digits != null) return Number(digits)
   return CURRENCY_DIGITS[currency] ?? 2
@@ -69,16 +65,6 @@ export const TRIP_STATUS_TO_UI = {
   ARCHIVED: 'archived',
 }
 
-// 票级消费类型：业务固定 6 类，BIP code 只是落库值
-export const EXPENSE_TYPES = [
-  { code: 'ACCOMMODATION', label: '住宿费', bipCode: 'YZ002' },
-  { code: 'TRANSPORT', label: '交通费', bipCode: 'YZ003' },
-  { code: 'LIVING', label: '生活费', bipCode: 'YZ001' },
-  { code: 'MATERIAL', label: '材料费', bipCode: 'YZ012' },
-  { code: 'COMMUNICATION', label: '通讯费', bipCode: 'YZ005' },
-  { code: 'OTHER', label: '其它', bipCode: 'YZ035' },
-]
-
 // 页面历史枚举 → 后端枚举，兼容早期演示数据
 const UI_TO_ERP_EXPENSE = {
   lodging: 'ACCOMMODATION',
@@ -99,6 +85,7 @@ const ERP_TO_UI_EXPENSE = {
   OTHER: 'other',
 }
 
+// 6 类消费类型的 key/label/code 统一由 config 维护，这里只用于判断传入值是否已经是后端枚举
 const ERP_EXPENSE_TYPES = new Set(EXPENSE_TYPES.map((t) => t.code))
 
 export const toErpExpenseType = (key) => {
@@ -362,42 +349,6 @@ export function receiptDraftToSavePayload(source = {}) {
   if (payload.split_id == null) delete payload.split_id
   if (payload.page == null) delete payload.page
   return payload
-}
-
-// 本地识别结果 → 回写 BIP 的请求体
-export function ocrToWritebackPayload(ocr, base = {}, digitsMap = {}) {
-  const inv = Array.isArray(ocr?.invoices) && ocr.invoices.length ? ocr.invoices[0] : {}
-  const currency = String(ocr?.currency || base?.currency || 'CNY').toUpperCase()
-  const digits = digitsMap[currency]
-  const rawCategory = String(ocr?.expenseType || '').trim().toLowerCase()
-  const category = rawCategory === 'meal' ? 'living' : rawCategory
-  const expenseType = category
-    ? toErpExpenseType(category)
-    : base?.expenseTypeCode || 'OTHER'
-  const quantity = inv.quantity == null || inv.quantity === '' ? null : String(inv.quantity)
-  return {
-    country: ocr?.country || base?.country || null,
-    currency,
-    expenseType,
-    billDate: inv.date ?? null,
-    merchant: inv.merchantName || inv.merchantNameZh || null,
-    description: inv.description ?? null,
-    invoiceNo: inv.invoiceNo || null,
-    unitPrice: toMinor(inv.unitPrice, currency, digits),
-    quantity,
-    totalAmount: toMinor(inv.total, currency, digits),
-    taxAmount: toMinor(inv.taxAmount, currency, digits),
-    confidenceDoc: ocr?.confidenceLevel || null,
-    confidenceScore: ocr?.confidenceScore == null ? null : Math.round(ocr.confidenceScore),
-    confidenceFields: ocr?.fields || null,
-    reviewStatus: ocr?.reviewStatus || null,
-    warnings: Array.isArray(ocr?.warnings) ? ocr.warnings : [],
-    documentType: ocr?.documentType || null,
-    countryConfidence: ocr?.countryConfidence || null,
-    expenseTypeConfidence: ocr?.expenseTypeConfidence || null,
-    details: Array.isArray(inv.details) ? inv.details : [],
-    raw: ocr?.raw || null,
-  }
 }
 
 // 新契约清单 → 现有页面用的清单字段；金额按币种小数位还原

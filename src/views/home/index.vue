@@ -1,10 +1,10 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useReceiptStore } from '@/stores/receipt'
 import { useExpenseListStore } from '@/stores/expenseList'
 import { useAuthStore } from '@/stores/auth'
-import { receiptThumbUrl } from '@/services/api'
+import ReceiptThumb from '@/components/common/ReceiptThumb.vue'
 import { COUNTRIES } from '@/config/countries'
 import { fmtForeign } from '@/utils/format'
 import StatusBadge from '@/components/common/StatusBadge.vue'
@@ -18,20 +18,6 @@ onMounted(() => {
   receiptStore.fetchReceipts(true)
   listStore.fetchLists(true)
 })
-
-// 缩略图：列表接口不返回图片字段，统一按票据 id 取原图；失败后回退占位图标，避免裂图
-const thumbFailedIds = ref([])
-
-function thumbSrc(receipt) {
-  if (!receipt || thumbFailedIds.value.includes(receipt.id)) return ''
-  return receiptThumbUrl(receipt)
-}
-
-function onThumbError(receipt) {
-  if (receipt && !thumbFailedIds.value.includes(receipt.id)) {
-    thumbFailedIds.value.push(receipt.id)
-  }
-}
 
 const recent = computed(() => receiptStore.receipts.slice(0, 6))
 const stats = computed(() => ({
@@ -84,14 +70,7 @@ const countryMeta = (country, currency) => ({
     <div class="receipt-scroll">
       <div v-for="r in recent" :key="r.id" class="receipt-mini" @click="router.push('/receipts')">
         <div class="thumb">
-          <img
-            v-if="thumbSrc(r)"
-            :src="thumbSrc(r)"
-            loading="lazy"
-            alt=""
-            @error="onThumbError(r)"
-          >
-          <span v-else>🧾</span>
+          <ReceiptThumb :receipt="r" />
         </div>
         <div class="desc">{{ r.desc || r.num }}</div>
         <div class="amt tnum">

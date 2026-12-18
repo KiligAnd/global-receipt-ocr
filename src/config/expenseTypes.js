@@ -1,10 +1,10 @@
-// 消费类型固定 6 类，key 供页面使用，code 是落库枚举，与 BIP 保持一致
+// 消费类型固定 6 类，这里是全项目唯一的类型字典：key 供页面使用，code 是落库枚举，与 BIP 保持一致
 // 本地识别服务把 lodging/meal 归到住宿/生活费，其余走通用要素提取
-// icon 用于 ActionSheet 与表单展示，badge 为对应徽章样式类名
+// icon 用于 ActionSheet 与表单展示（生活费按产品规范用购物袋），badge 为对应徽章样式类名
 export const EXPENSE_TYPES = [
   { key: 'lodging', label: '住宿费', code: 'ACCOMMODATION', icon: '🏨', badge: 'primary' },
   { key: 'transport', label: '交通费', code: 'TRANSPORT', icon: '🚕', badge: 'warning' },
-  { key: 'living', label: '生活费', code: 'LIVING', icon: '🍽️', badge: 'success' },
+  { key: 'living', label: '生活费', code: 'LIVING', icon: '🛒', badge: 'success' },
   { key: 'material', label: '材料费', code: 'MATERIAL', icon: '🔩', badge: 'gray' },
   { key: 'communication', label: '通讯费', code: 'COMMUNICATION', icon: '📱', badge: 'purple' },
   { key: 'other', label: '其它', code: 'OTHER', icon: '🧾', badge: 'gray' },
