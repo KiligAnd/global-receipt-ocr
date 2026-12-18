@@ -103,12 +103,37 @@ async function withdrawBip() {
 const foreignTotal = computed(() => list.value?.items.reduce((s, it) => s + it.totalPrice, 0) || 0)
 const rmbTotal = computed(() => list.value?.items.reduce((s, it) => s + it.rmb, 0) || 0)
 
+// 清单详情接口只保证返回 currencies/items，不一定带顶层 currency，这里统一取单币种代码
+const listCurrencyCode = computed(() => {
+  if (list.value?.currency && list.value.currency !== 'MULTI') return list.value.currency
+  return (list.value?.items || []).find((it) => it.currency)?.currency
+    || (list.value?.currencies || []).find((c) => c.currency)?.currency
+    || (list.value?.country && COUNTRIES[list.value.country]?.currency)
+    || ''
+})
+
+const multiCurrency = computed(() => {
+  if (list.value?.currency === 'MULTI') return true
+  const itemCurrencies = new Set(
+    (list.value?.items || []).map((it) => it.currency).filter(Boolean),
+  )
+  if (itemCurrencies.size > 1) return true
+  const summaryCurrencies = new Set(
+    (list.value?.currencies || []).map((c) => c.currency).filter(Boolean),
+  )
+  return summaryCurrencies.size > 1
+})
+
+const currencyLabel = computed(() => (
+  multiCurrency.value ? '多币种' : (listCurrencyCode.value || '—')
+))
+
 // 按币种分组：多币种清单里不同币种不能直接相加，每种币种单独小计
 const groupedItems = computed(() => {
   const groups = []
   const byCurrency = new Map()
   for (const item of list.value?.items || []) {
-    const currency = item.currency || list.value?.currency || 'CNY'
+    const currency = item.currency || listCurrencyCode.value || 'CNY'
     if (!byCurrency.has(currency)) {
       const group = { currency, items: [], foreignSubtotal: 0, rmbSubtotal: 0 }
       byCurrency.set(currency, group)
@@ -295,6 +320,7 @@ async function removeList() {
               🌍 出差国家：{{ COUNTRIES[list.country].flag }} {{ COUNTRIES[list.country].name }}
             </div>
             <div v-else class="ld-meta-cell">🌍 出差国家：—</div>
+            <div class="ld-meta-cell">💱 币种：{{ currencyLabel }}</div>
             <div class="ld-meta-cell">🏷️ 报销类型：{{ bizLabel }}</div>
             <div class="ld-meta-cell">📅 创建日期：{{ fmtTs(list.createdAt) }}</div>
             <div class="ld-meta-cell">🧾 票据张数：{{ list.items.length }}张</div>
@@ -375,7 +401,7 @@ async function removeList() {
             <tr class="total-row">
               <td colspan="3">合计</td>
               <!-- 多币种没有统一的外币口径，只展示人民币合计 -->
-              <td class="tnum">{{ groupedItems.length > 1 ? '多币种' : fmtMoney(foreignTotal, list.currency) }}</td>
+              <td class="tnum">{{ multiCurrency ? '多币种' : fmtMoney(foreignTotal, listCurrencyCode) }}</td>
               <td></td>
               <td class="tnum">{{ fmtRmb(rmbTotal) }}</td>
               <td colspan="2"></td>
