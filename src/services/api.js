@@ -312,6 +312,7 @@ export const api = {
       body: data,
       ifMatch,
       timeout: 60000,
+      retryOnTokenError: false,
     }),
   listPushStatus: (id) => gatewayRequest(`/api/lists/${id}/push-status`),
 }

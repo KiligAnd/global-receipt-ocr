@@ -131,10 +131,15 @@ async function retryOnceOnTokenError(error, run) {
 export async function gatewayRequest(path, options = {}) {
   const target = toGatewayPath(path)
   const withOwner = options.withOwner ?? OWNER_PATH_RE.test(path)
+  const retryOnTokenError = options.retryOnTokenError !== false
   const token = await ensureToken()
   try {
     return await sendOnce(GATEWAY_BASE, target, { ...options, token, withOwner })
   } catch (e) {
+    if (!retryOnTokenError) {
+      if (isTokenError(e)) clearTokenCache()
+      throw e
+    }
     return retryOnceOnTokenError(e, (freshToken) => sendOnce(GATEWAY_BASE, target, {
       ...options,
       token: freshToken,

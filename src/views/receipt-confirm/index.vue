@@ -442,6 +442,11 @@ const typeDiffersFromSuggestion = computed(() =>
 const typeDiffersFromStage = computed(() =>
   !!ocr.value.expenseTypeSelected && !!form.expenseType && form.expenseType !== ocr.value.expenseTypeSelected
 )
+const expenseTypeSource = computed(() => {
+  const recognizedCode = String(ocr.value.expenseTypeCode || '').trim().toUpperCase()
+  const currentCode = String(typeStore.codeOf(form.expenseType) || '').trim().toUpperCase()
+  return recognizedCode && currentCode === recognizedCode ? 'OCR' : 'MANUAL'
+})
 
 // 把“消费类型名称或模型类别”统一成下拉里存在的名称
 function pickTypeName(value) {
@@ -801,6 +806,13 @@ async function confirmReceipt() {
         desc: form.desc.trim(),
         details: cleanDetails(),
         confidenceLevel: level.value,
+        confidenceScore: score.value,
+        confidenceFields: ocr.value.confidenceFields,
+        reviewStatus: reviewStatus.value,
+        documentType: ocr.value.documentType,
+        countryConfidence: ocr.value.countryConfidence,
+        expenseTypeConfidence: ocr.value.expenseTypeConfidence,
+        expenseTypeSource: expenseTypeSource.value,
         warnings: warnings.value,
         sourceImageToken: receipt.value.sourceImageToken,
         splitId: receipt.value.splitId,

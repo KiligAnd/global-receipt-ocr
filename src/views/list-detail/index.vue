@@ -1,12 +1,15 @@
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { showToast, showConfirmDialog } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import { fmtRmb, fmtMoney, fmtTs } from '@/utils/format'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
 import { api } from '@/services/api'
-import { REIMBURSE_TYPES } from '@/services/contract'
+import {
+  isWalletPushLocked,
+  waitForWalletPushStatus,
+} from '@/services/walletPush'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 
 const route = useRoute()
@@ -16,17 +19,21 @@ const typeStore = useConsumptionTypeStore()
 const list = ref(null)
 const loadError = ref('')
 const exporting = ref(false)
-const reimburseType = ref('RBSM006')
-const pushTypeShow = ref(false)
-const pushing = ref(false)
 const pushInfo = ref(null)
-const reimburseActions = REIMBURSE_TYPES.map((t) => ({ name: t.label, code: t.code }))
-
-function onPickReimburse(action) {
-  reimburseType.value = action.code
-  pushTypeShow.value = false
-  pushToBip()
-}
+const walletState = ref({
+  kind: 'ready',
+  listStatus: '',
+  pushTaskId: '',
+  taskStatus: '',
+  reimburseNo: '',
+  error: '',
+  message: '',
+  bills: [],
+})
+const walletStatusRefreshing = ref(false)
+const pushActionBusy = ref(false)
+const walletAttempted = ref(false)
+let walletCheckSeq = 0
 
 onMounted(async () => {
   // 报销类型字典只用来显示名称，失败时用本地兜底，不阻塞详情
@@ -37,6 +44,11 @@ onMounted(async () => {
     await nextTick()
     confirmPrint()
   }
+  void restoreWalletPushStatus()
+})
+
+onBeforeUnmount(() => {
+  walletCheckSeq += 1
 })
 
 async function load() {
@@ -123,29 +135,205 @@ const erpRmbTotal = computed(() =>
   list.value?.totalRmb != null ? list.value.totalRmb : erpCurrencies.value.reduce((s, c) => s + (c.rmbTotal || 0), 0),
 )
 
-// 推送 BIP：先建报销单，再轮询进度
-async function pushToBip() {
-  if (!list.value || pushing.value) return
-  pushing.value = true
-  try {
-    pushInfo.value = await api.pushList(list.value.id, { reimburseType: reimburseType.value })
-    list.value.status = 'pushing'
-    for (let i = 0; i < 20; i++) {
-      await new Promise((r) => setTimeout(r, 2000))
-      const s = await api.listPushStatus(list.value.id)
-      pushInfo.value = { ...pushInfo.value, ...s }
-      if (s.listStatus === 'PUSHED' || s.listStatus === 'REJECTED') {
-        list.value.status = s.listStatus === 'PUSHED' ? 'pushed' : 'rejected'
-        showToast(s.listStatus === 'PUSHED' ? `已生成报销单 ${s.reimburseNo || ''}` : (s.error || '推送失败'))
-        return
-      }
-    }
-    showToast('推送处理中，请稍后刷新查看')
-  } catch (e) {
-    showToast(e.message || '推送失败')
-  } finally {
-    pushing.value = false
+const isLegacyPushed = computed(() => list.value?.status === 'pushed' || list.value?.pushStatus === 'pushed')
+
+function notifyWalletResult(state) {
+  if (!state) return
+  if (state.kind === 'success') {
+    showToast('个人账单已生成，尚未生成报销单')
+    return
   }
+  if (state.kind === 'failed' || state.kind === 'uncertain') {
+    showToast(state.error || state.message || '个人账单处理未完成，请核对状态')
+  }
+}
+
+function setWalletChecking(message = '正在核对个人账单状态…', requestError = '') {
+  walletState.value = {
+    ...walletState.value,
+    kind: 'checking',
+    error: requestError,
+    message,
+  }
+}
+
+async function checkWalletStatus({ afterAttempt = false, requestError = '', notify = false } = {}) {
+  if (!list.value) return
+  const listId = list.value.id
+  const seq = ++walletCheckSeq
+  const current = () => seq === walletCheckSeq && list.value?.id === listId
+  walletStatusRefreshing.value = true
+  try {
+    const finalState = await waitForWalletPushStatus({
+      fetchStatus: async () => {
+        const status = await api.listPushStatus(listId)
+        if (current()) pushInfo.value = status
+        return status
+      },
+      afterAttempt,
+      requestError,
+      isCurrent: current,
+      onState: (next) => {
+        if (current()) walletState.value = next
+      },
+    })
+    if (notify && finalState && current()) notifyWalletResult(finalState)
+  } finally {
+    if (seq === walletCheckSeq) walletStatusRefreshing.value = false
+  }
+}
+
+async function restoreWalletPushStatus() {
+  if (!list.value) return
+  if (isLegacyPushed.value || list.value.status === 'pushing') {
+    pushInfo.value = await api.listPushStatus(list.value.id).catch(() => null)
+    return
+  }
+  if (!['draft', 'rejected'].includes(list.value.status)) return
+  setWalletChecking()
+  await checkWalletStatus({ afterAttempt: false })
+}
+
+async function refreshWalletStatus() {
+  if (!list.value || walletStatusRefreshing.value || pushActionBusy.value) return
+  if (walletState.value.kind !== 'uncertain') return
+  setWalletChecking('正在重新核对个人账单状态…')
+  await checkWalletStatus({ afterAttempt: walletAttempted.value, notify: true })
+}
+
+async function submitWalletPush() {
+  if (!list.value) return
+  walletAttempted.value = true
+  pushActionBusy.value = true
+  walletState.value = {
+    ...walletState.value,
+    kind: 'submitting',
+    error: '',
+    message: '正在提交个人账单…',
+  }
+  const listId = list.value.id
+  let requestError = ''
+  try {
+    await api.pushList(listId, { walletOnly: true }, list.value.version)
+  } catch (e) {
+    requestError = e?.message || '生成个人账单失败'
+    setWalletChecking('正在核对个人账单状态…', requestError)
+  }
+  const seq = ++walletCheckSeq
+  walletStatusRefreshing.value = true
+  try {
+    const finalState = await waitForWalletPushStatus({
+      fetchStatus: () => api.listPushStatus(listId),
+      afterAttempt: true,
+      requestError,
+      isCurrent: () => seq === walletCheckSeq && list.value?.id === listId,
+      onState: (next) => {
+        if (seq === walletCheckSeq) walletState.value = next
+      },
+    })
+    if (finalState && seq === walletCheckSeq) notifyWalletResult(finalState)
+  } finally {
+    if (seq === walletCheckSeq) walletStatusRefreshing.value = false
+    pushActionBusy.value = false
+  }
+}
+
+async function pushToBip() {
+  if (!list.value || pushActionBusy.value || !canPushWallet.value) return
+  const retrying = walletState.value.kind === 'failed'
+  pushActionBusy.value = true
+  try {
+    await showConfirmDialog({
+      title: '推送 BIP',
+      message: retrying
+        ? '上次生成个人账单明确失败。将重新提交失败票据，后端会跳过已成功生成个人账单的票据。是否继续？'
+        : '本阶段仅为本清单生成个人账单，暂不生成报销单，无需选择报销单类型。是否继续？',
+      confirmButtonText: retrying ? '重新推送' : '确认推送',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    pushActionBusy.value = false
+    return
+  }
+  await submitWalletPush()
+}
+
+const walletPushLocked = computed(() => isWalletPushLocked(walletState.value))
+const canPushWallet = computed(() => (
+  !isLegacyPushed.value
+  && !pushActionBusy.value
+  && ['ready', 'failed'].includes(walletState.value.kind)
+))
+const pushButtonDisabled = computed(() => pushActionBusy.value || !canPushWallet.value)
+const pushButtonLabel = computed(() => {
+  if (walletState.value.kind === 'submitting' || walletState.value.kind === 'running') return '推送处理中…'
+  if (walletState.value.kind === 'checking') return '检查状态中…'
+  if (walletState.value.kind === 'success') return '个人账单已生成'
+  if (walletState.value.kind === 'uncertain') return '待核对状态'
+  if (walletState.value.kind === 'failed') return '重新推送 BIP'
+  return '🚀 推送 BIP'
+})
+
+const walletStatusText = computed(() => (isLegacyPushed.value ? '' : walletState.value.message))
+const walletStatusClass = computed(() => {
+  const kind = walletState.value.kind
+  if (kind === 'success') return 'is-success'
+  if (kind === 'failed' || kind === 'uncertain') return 'is-danger'
+  if (['checking', 'submitting', 'running'].includes(kind)) return 'is-warning'
+  return ''
+})
+const showWalletCard = computed(() => (
+  !isLegacyPushed.value
+  && (walletState.value.kind !== 'ready' || walletState.value.bills.length > 0)
+))
+
+const walletBillRows = computed(() => {
+  const bills = walletState.value.bills || []
+  if (!bills.length) return []
+  const byReceipt = new Map(bills.map((bill) => [bill.receiptId, bill]))
+  const rows = (list.value?.items || []).map((item) => {
+    const receiptId = item.receiptId == null ? '' : String(item.receiptId)
+    const bill = byReceipt.get(receiptId)
+    return {
+      receiptId,
+      receiptNum: item.num || item.receiptNum || receiptId || '—',
+      billId: bill?.billId || '',
+      billNo: bill?.billNo || '',
+      status: bill?.status || '',
+      error: bill?.error || '',
+      exists: Boolean(bill),
+    }
+  })
+  const known = new Set(rows.map((row) => row.receiptId))
+  for (const bill of bills) {
+    if (known.has(bill.receiptId)) continue
+    rows.push({
+      receiptId: bill.receiptId,
+      receiptNum: bill.receiptId || '—',
+      billId: bill.billId || '',
+      billNo: bill.billNo || '',
+      status: bill.status || '',
+      error: bill.error || '',
+      exists: true,
+    })
+  }
+  return rows
+})
+
+function billStatusText(row) {
+  if (!row.exists) return '待生成'
+  if (row.status === 'SUCCESS') return '已生成'
+  if (row.status === 'FAILED') return '生成失败'
+  if (row.status === 'RUNNING') return '生成中'
+  if (row.status === 'UNKNOWN') return '结果待核对'
+  return '待核对'
+}
+
+function billStatusClass(row) {
+  if (row.status === 'SUCCESS') return 'is-success'
+  if (row.status === 'FAILED') return 'is-danger'
+  if (row.status === 'RUNNING') return 'is-warning'
+  return 'is-uncertain'
 }
 
 const bizLabel = computed(() => typeStore.bizLabelOf(list.value?.bizType))
@@ -180,6 +368,10 @@ function exportDetail() {
 
 // 删除：仅保存状态/已驳回可删，删除后释放票据占用
 async function removeList() {
+  if (walletPushLocked.value || ['pushing', 'pushed'].includes(list.value?.status)) {
+    showToast('个人账单处理中、已生成或状态待核对，暂不可删除清单')
+    return
+  }
   try {
     await showConfirmDialog({
       title: '删除清单？',
@@ -233,6 +425,9 @@ async function removeList() {
           </div>
           <div v-else-if="list.pushStatus === 'failed'" style="color:var(--danger)">
             ⚠ 上次推送失败，可重新推送
+          </div>
+          <div v-if="walletStatusText" class="wallet-state-line" :class="walletStatusClass">
+            {{ walletStatusText }}
           </div>
         </div>
       </div>
@@ -300,13 +495,43 @@ async function removeList() {
         </div>
       </div>
 
+      <div v-if="showWalletCard" class="card wallet-card">
+        <div class="wallet-card-head">
+          <div class="wallet-card-title">🧾 个人账单</div>
+          <span class="wallet-card-badge" :class="walletStatusClass">{{ walletState.kind === 'success' ? '已生成' : '处理状态' }}</span>
+        </div>
+        <div v-if="walletState.message" class="wallet-note" :class="walletStatusClass">
+          {{ walletState.message }}
+        </div>
+        <div v-if="walletState.error" class="wallet-error">
+          {{ walletState.error }}
+        </div>
+        <div v-if="walletState.kind === 'uncertain'" class="wallet-recheck">
+          <button class="btn btn-sm btn-outline" type="button" :disabled="walletStatusRefreshing" @click="refreshWalletStatus">
+            {{ walletStatusRefreshing ? '查询中…' : '查询推送状态' }}
+          </button>
+        </div>
+        <div v-if="walletBillRows.length" class="wallet-bills">
+          <div v-for="row in walletBillRows" :key="row.receiptId" class="wallet-bill-row">
+            <div class="wallet-bill-main">
+              <span class="tnum">{{ row.receiptNum }}</span>
+              <span class="wallet-bill-status" :class="billStatusClass(row)">{{ billStatusText(row) }}</span>
+            </div>
+            <div v-if="row.billNo || row.billId" class="wallet-bill-id">
+              账单：{{ row.billNo || row.billId }}
+            </div>
+            <div v-if="row.error" class="wallet-bill-error">{{ row.error }}</div>
+          </div>
+        </div>
+      </div>
+
       <div class="upload-actions no-print">
         <button
           v-if="['draft', 'rejected'].includes(list.status)"
           class="btn btn-primary"
-          :disabled="pushing"
-          @click="pushTypeShow = true"
-        >{{ pushing ? '推送中…' : '🚀 推送 BIP' }}</button>
+          :disabled="pushButtonDisabled"
+          @click="pushToBip"
+        >{{ pushButtonLabel }}</button>
         <button v-if="list.status === 'pushed'" class="btn btn-outline" disabled>已推送 {{ pushInfo?.reimburseNo || '' }}</button>
         <button class="btn btn-outline" @click="confirmPrint()">🖨️ 打印清单</button>
         <button class="btn btn-outline" :disabled="exporting" @click="exportDetail()">
@@ -331,13 +556,6 @@ async function removeList() {
     <div v-else class="page-body">
       <div class="card text-center text-secondary" style="padding:36px 0">加载中…</div>
     </div>
-    <van-action-sheet
-      v-model:show="pushTypeShow"
-      description="选择报销单类型"
-      :actions="reimburseActions"
-      cancel-text="取消"
-      @select="onPickReimburse"
-    />
   </div>
 </template>
 
@@ -380,5 +598,92 @@ async function removeList() {
   font-weight: 600;
   border-top: 1px dashed var(--border-light, #e5e6eb);
   font-size: 11px;
+}
+.wallet-state-line {
+  font-size: 12px;
+  font-weight: 600;
+  margin-top: 4px;
+}
+.wallet-state-line.is-success,
+.wallet-note.is-success,
+.wallet-card-badge.is-success,
+.wallet-bill-status.is-success {
+  color: var(--success);
+}
+.wallet-state-line.is-danger,
+.wallet-note.is-danger,
+.wallet-card-badge.is-danger,
+.wallet-bill-status.is-danger {
+  color: var(--danger);
+}
+.wallet-state-line.is-warning,
+.wallet-note.is-warning,
+.wallet-card-badge.is-warning,
+.wallet-bill-status.is-warning {
+  color: var(--warning);
+}
+.wallet-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.wallet-card-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.wallet-card-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.wallet-note {
+  font-size: 12px;
+  line-height: 1.6;
+}
+.wallet-error {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-light);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.wallet-recheck {
+  margin-top: 8px;
+}
+.wallet-bills {
+  margin-top: 10px;
+  border-top: 1px solid var(--border-light);
+}
+.wallet-bill-row {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-light);
+  font-size: 12px;
+}
+.wallet-bill-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.wallet-bill-main {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.wallet-bill-status {
+  flex-shrink: 0;
+  font-weight: 600;
+}
+.wallet-bill-id {
+  margin-top: 4px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.wallet-bill-error {
+  margin-top: 4px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
 }
 </style>

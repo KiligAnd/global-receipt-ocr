@@ -284,6 +284,8 @@ export function recognitionToDraft(data, { imageUrl = null, splitId = null, page
     documentType: textOrNull(root.document_type ?? root.documentType),
     countryConfidence: textOrNull(root.country_confidence ?? root.countryConfidence),
     expenseTypeConfidence: textOrNull(root.expense_type_confidence ?? root.expenseTypeConfidence),
+    expenseTypeSource: textOrNull(root.expense_type_source ?? root.expenseTypeSource)
+      || (consumptionCode ? 'OCR' : null),
     promptVersion: textOrNull(root.prompt_version ?? root.promptVersion),
     amountLayer: textOrNull(invoice.amount_layer ?? invoice.amountLayer),
     amountGap: numberOrNull(invoice.amount_gap ?? invoice.amountGap),
@@ -340,6 +342,15 @@ export function receiptDraftToSavePayload(source = {}) {
     description: textOrNull(source.desc),
     items: detailsToItems(details),
     confidence_level: textOrNull(source.confidenceLevel),
+    confidence_score: numberOrNull(source.confidenceScore),
+    confidence_fields: source.confidenceFields && typeof source.confidenceFields === 'object'
+      ? source.confidenceFields
+      : null,
+    review_status: textOrNull(source.reviewStatus),
+    document_type: textOrNull(source.documentType),
+    country_confidence: textOrNull(source.countryConfidence),
+    expense_type_confidence: textOrNull(source.expenseTypeConfidence),
+    expense_type_source: textOrNull(source.expenseTypeSource),
     warnings: Array.isArray(source.warnings) ? source.warnings : [],
     source_image_token: textOrNull(source.sourceImageToken),
     split_id: textOrNull(source.splitId),
