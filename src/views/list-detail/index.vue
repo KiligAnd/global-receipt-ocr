@@ -21,7 +21,7 @@ const loadError = ref('')
 const exporting = ref(false)
 const pushInfo = ref(null)
 const walletState = ref({
-  kind: 'ready',
+  kind: 'checking',
   listStatus: '',
   pushTaskId: '',
   taskStatus: '',
@@ -174,7 +174,9 @@ async function checkWalletStatus({ afterAttempt = false, requestError = '', noti
       requestError,
       isCurrent: current,
       onState: (next) => {
-        if (current()) walletState.value = next
+        if (!current()) return
+        if (next.pushTaskId || next.taskStatus || next.bills.length) walletAttempted.value = true
+        walletState.value = next
       },
     })
     if (notify && finalState && current()) notifyWalletResult(finalState)
@@ -241,13 +243,14 @@ async function submitWalletPush() {
 async function pushToBip() {
   if (!list.value || pushActionBusy.value || !canPushWallet.value) return
   const retrying = walletState.value.kind === 'failed'
+  const retryMessage = walletState.value.bills.length === 0
+    ? `上次推送在建账前停止。确认重新推送清单 ${list.value.num}，仅生成个人账单？`
+    : '上次生成个人账单明确失败。将重新提交失败票据，后端会跳过已成功生成个人账单的票据。是否继续？'
   pushActionBusy.value = true
   try {
     await showConfirmDialog({
       title: '推送 BIP',
-      message: retrying
-        ? '上次生成个人账单明确失败。将重新提交失败票据，后端会跳过已成功生成个人账单的票据。是否继续？'
-        : '本阶段仅为本清单生成个人账单，暂不生成报销单，无需选择报销单类型。是否继续？',
+      message: retrying ? retryMessage : '本阶段仅为本清单生成个人账单，暂不生成报销单，无需选择报销单类型。是否继续？',
       confirmButtonText: retrying ? '重新推送' : '确认推送',
       cancelButtonText: '取消',
     })
@@ -260,7 +263,8 @@ async function pushToBip() {
 
 const walletPushLocked = computed(() => isWalletPushLocked(walletState.value))
 const canPushWallet = computed(() => (
-  !isLegacyPushed.value
+  ['draft', 'rejected'].includes(list.value?.status)
+  && !isLegacyPushed.value
   && !pushActionBusy.value
   && ['ready', 'failed'].includes(walletState.value.kind)
 ))
@@ -283,7 +287,8 @@ const walletStatusClass = computed(() => {
   return ''
 })
 const showWalletCard = computed(() => (
-  !isLegacyPushed.value
+  ['draft', 'rejected'].includes(list.value?.status)
+  && !isLegacyPushed.value
   && (walletState.value.kind !== 'ready' || walletState.value.bills.length > 0)
 ))
 

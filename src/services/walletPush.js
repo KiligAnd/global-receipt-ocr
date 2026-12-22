@@ -14,8 +14,11 @@ export function normalizeWalletPushStatus(raw) {
   const source = raw && typeof raw === 'object' ? raw : {}
   return {
     listStatus: text(source.listStatus),
-    pushTaskId: idText(source.pushTaskId),
+    pushTaskId: typeof source.pushTaskId === 'string' || Number.isSafeInteger(source.pushTaskId)
+      ? text(source.pushTaskId)
+      : '',
     taskStatus: text(source.taskStatus).toUpperCase(),
+    safeToRetry: source.safeToRetry === true,
     reimburseNo: idText(source.reimburseNo),
     error: text(source.error),
     bills: Array.isArray(source.bills)
@@ -61,8 +64,12 @@ function uncertainState(status, requestError = '') {
 export function resolveWalletPushState(raw, { afterAttempt = false, requestError = '' } = {}) {
   const status = normalizeWalletPushStatus(raw)
   const { bills } = status
+  const explicitlyEmpty = Array.isArray(raw?.bills) && raw.bills.length === 0
 
   if (!status.taskStatus && bills.length === 0) {
+    if (status.pushTaskId || status.safeToRetry || status.error || status.reimburseNo || !explicitlyEmpty) {
+      return uncertainState(status, requestError)
+    }
     if (afterAttempt) {
       return {
         ...status,
@@ -96,6 +103,20 @@ export function resolveWalletPushState(raw, { afterAttempt = false, requestError
       ...status,
       kind: 'success',
       message: '个人账单已生成，尚未生成报销单',
+    }
+  }
+
+  if (
+    status.taskStatus === 'FAILED'
+    && ['SAVED', 'REJECTED'].includes(status.listStatus)
+    && status.pushTaskId
+    && status.safeToRetry
+    && explicitlyEmpty
+  ) {
+    return {
+      ...status,
+      kind: 'failed',
+      message: '上次推送在生成个人账单前停止，可核对后重新推送原清单',
     }
   }
 
