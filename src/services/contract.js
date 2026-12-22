@@ -298,6 +298,12 @@ export function recognitionToDraft(data, { imageUrl = null, splitId = null, page
     imageUrl: imageUrl || null,
     imageUrls: imageUrl ? [imageUrl] : [],
     sourceImageToken: textOrNull(root.source_image_token ?? root.sourceImageToken),
+    // 附件上传后的 OSS 文件标识，保存票据时原样回传，后端据此写 OCR_RECEIPT_IMAGE
+    fileKey: textOrNull(root.file_key ?? root.fileKey),
+    // 影像内容哈希，与 fileKey 是两个不同的值：fileKey 定位文件，SHA256 校验内容
+    // 后端图片表 SHA256 列用它，缺了会撞非空约束导致整笔保存失败
+    imageSha256: textOrNull(root.image_sha256 ?? root.imageSha256),
+    attachmentAss: textOrNull(root.attachment_ass ?? root.attachmentAss) || 'ocr',
     splitId: splitId || null,
     page: page == null ? null : Number(page),
   }
@@ -353,6 +359,10 @@ export function receiptDraftToSavePayload(source = {}) {
     expense_type_source: textOrNull(source.expenseTypeSource),
     warnings: Array.isArray(source.warnings) ? source.warnings : [],
     source_image_token: textOrNull(source.sourceImageToken),
+    // file_key 定位附件文件；image_sha256 是影像内容哈希，两者都要带，后端图片行各自一列
+    file_key: textOrNull(source.fileKey),
+    image_sha256: textOrNull(source.imageSha256),
+    attachment_ass: textOrNull(source.attachmentAss) || 'ocr',
     split_id: textOrNull(source.splitId),
     page: numberOrNull(source.page),
     biz_type: textOrNull(source.bizType),
@@ -362,6 +372,8 @@ export function receiptDraftToSavePayload(source = {}) {
     auto_confirm: source.autoConfirm !== false,
   }
   if (payload.source_image_token == null) delete payload.source_image_token
+  if (payload.file_key == null) delete payload.file_key
+  if (payload.image_sha256 == null) delete payload.image_sha256
   if (payload.split_id == null) delete payload.split_id
   if (payload.page == null) delete payload.page
   return payload

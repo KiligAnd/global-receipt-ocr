@@ -99,6 +99,8 @@ export const api = {
     const d = await gatewayRequest(`/api/receipts/${id}`)
     return receiptToView(d, await ensureCurrencyDigits())
   },
+  // 票据修改历史：CREATE / CONFIRM / UPDATE，包含 fieldName 与 beforeValue / afterValue
+  getReceiptHistory: (id) => gatewayRequest(`/api/receipts/${id}/history`),
   retryReceipt: async (id) => {
     const d = await gatewayRequest(`/api/receipts/${id}/retry`, { method: 'POST', body: {} })
     return receiptToView(d, await ensureCurrencyDigits())
@@ -123,9 +125,12 @@ export const api = {
       body.items = data.items
     }
     if (Object.keys(body).length) {
-      await gatewayRequest(`/api/receipts/${id}`, { method: 'PUT', body })
+      // 部署环境的票据编辑入口是 /api/receipts/{id}/update，且只接受 PUT；
+      // /api/receipts/{id} 只注册了 GET，用 PUT/POST 都会返回 405
+      await gatewayRequest(`/api/receipts/${id}/update`, { method: 'PUT', body })
     }
     const requestId = encodeURIComponent(newRequestId())
+    // 确认接口单独存在，且只读库里已保存的字段，所以必须先更新成功再确认
     const d = await gatewayRequest(`/api/receipts/${id}/confirm?requestId=${requestId}`, { method: 'POST', body: {} })
     return receiptToView(d?.receipt, digits)
   },
@@ -315,15 +320,6 @@ export const api = {
       retryOnTokenError: false,
     }),
   listPushStatus: (id) => gatewayRequest(`/api/lists/${id}/push-status`),
-}
-
-// 列表、首页、行程详情共用的缩略图地址
-// 接口返回的 /api/files/xxx 是网关相对路径，需按网关基址补全并带上令牌
-export function receiptThumbUrl(receipt) {
-  if (!receipt) return ''
-  if (receipt.imageUrl) return resolveGatewayUrl(receipt.imageUrl)
-  if (receipt.id) return api.receiptImageUrl(receipt.id, 1)
-  return ''
 }
 
 // 页面里其他来自接口的图片地址（多段预览、失败回退）统一走这里解析

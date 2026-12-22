@@ -343,10 +343,12 @@ const reviewStatus = computed(() => {
   if (level.value === 'low') return 'MANUAL_REVIEW'
   return null
 })
+// 状态条只描述“校验结论”，不评价清晰度：
+// 清晰度由右上角徽标按 confidence_level 展示，两边用词分开才不会出现“识别一般”配“识别清晰”
 const REVIEW_BAR = {
-  PASS: { cls: 'pass', text: '✓ 识别清晰，字段完整，可直接确认' },
-  WARNING: { cls: 'warn', text: '⚠ 识别疑似存在需要核对项，请逐项确认后提交' },
-  MANUAL_REVIEW: { cls: 'danger', text: '✋ 建议人工复核：请核对票面并修正异常字段' },
+  PASS: { cls: 'pass', text: '✓ 关键字段齐全，金额勾稽一致，可直接确认' },
+  WARNING: { cls: 'warn', text: '⚠ 存在需要核对的字段或差额，请逐项确认后提交' },
+  MANUAL_REVIEW: { cls: 'danger', text: '✋ 关键字段缺失或金额不平，请核对票面并修正后提交' },
 }
 const reviewBar = computed(() => REVIEW_BAR[reviewStatus.value] || null)
 
@@ -815,6 +817,11 @@ async function confirmReceipt() {
         expenseTypeSource: expenseTypeSource.value,
         warnings: warnings.value,
         sourceImageToken: receipt.value.sourceImageToken,
+        // 附件上传后的 OSS 文件标识，保存时回传给后端写 OCR_RECEIPT_IMAGE
+        fileKey: receipt.value.fileKey || ocr.value.fileKey || receipt.value.images?.[0]?.fileKey,
+        // 影像内容哈希，和 fileKey 是两个值，后端图片行 SHA256 列需要它
+        imageSha256: receipt.value.imageSha256 || ocr.value.imageSha256 || receipt.value.images?.[0]?.sha256,
+        attachmentAss: receipt.value.attachmentAss || 'ocr',
         splitId: receipt.value.splitId,
         page: receipt.value.page,
         bizType: form.bizType,
@@ -872,6 +879,10 @@ async function confirmReceipt() {
       projectNo: bizType.value === 'PRIVATE' ? form.projectNo.trim() : '',
       confidenceScore: score.value,
       merchantName: ocr.value.merchantName ?? null,
+      // 已有票据编辑时也带上附件标识，避免新增/替换图片时丢失
+      fileKey: receipt.value.fileKey || receipt.value.images?.[0]?.fileKey || null,
+      imageSha256: receipt.value.imageSha256 || receipt.value.images?.[0]?.sha256 || null,
+      attachmentAss: receipt.value.attachmentAss || 'ocr',
       details: cleanDetails(),
       confidenceLevel: level.value,
       reviewStatus: ocr.value.reviewStatus ?? null,

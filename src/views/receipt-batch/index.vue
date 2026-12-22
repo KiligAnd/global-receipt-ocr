@@ -465,7 +465,7 @@ async function onPickImage(e) {
   const picked = []
   for (const file of files.slice(0, remain)) {
     if (!isAcceptedFile(file)) {
-      showToast(`${file.name} 格式不支持（仅支持 jpg / png / bmp / pdf）`)
+      showToast(`${file.name} 格式不支持（仅支持 jpg / jpeg / png / pdf）`)
       continue
     }
     if (file.size > MAX_UPLOAD_BYTES) {
@@ -1208,7 +1208,7 @@ onUnmounted(() => {
       <template v-else>
         <div class="card">
           <div class="form-hint" style="margin:0">
-            国家、币种和消费类型由识别自动判定；识别完成后自动入库为“待确认”，可到票据库继续核对。
+            识别完成后自动入库为“待确认”，需要到票据库继续核对。
           </div>
         </div>
 
@@ -1217,7 +1217,7 @@ onUnmounted(() => {
           <div v-if="!images.length" class="upload-zone" @click="$refs.fileInput.click()">
             <span class="upload-icon">📷</span>
             <div class="upload-text">批量拍照或上传多张票据</div>
-            <div class="upload-hint">支持 JPG / PNG / BMP / PDF，单个文件最大10MB</div>
+            <div class="upload-hint">支持 JPG/JPEG/PNG/PDF，单个文件最大10MB</div>
             <div class="upload-hint">一次最多{{ BATCH_LIMIT }}张，提交后可离开页面</div>
             <div class="upload-hint">多份 PDF 会按顺序逐份识别；长票分段拍摄请用「录入票据」</div>
           </div>

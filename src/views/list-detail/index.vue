@@ -5,11 +5,21 @@ import { showToast, showConfirmDialog } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import { fmtRmb, fmtMoney, fmtTs } from '@/utils/format'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
+import { ownerStorage } from '@/utils/owner'
 import { api } from '@/services/api'
 import {
   isWalletPushLocked,
   waitForWalletPushStatus,
 } from '@/services/walletPush'
+import { publishAiReviewShare, rememberRevokeToken } from '@/services/aiReviewShareApi'
+import { REIMBURSE_TYPES } from '@/services/contract'
+import {
+  buildAiReviewListPayload,
+  buildAiReviewPayload,
+  copyToClipboard,
+  ensurePayloadWithinLimit,
+  loadReceiptImages,
+} from '@/utils/aiReviewShare'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 
 const route = useRoute()
@@ -19,6 +29,13 @@ const typeStore = useConsumptionTypeStore()
 const list = ref(null)
 const loadError = ref('')
 const exporting = ref(false)
+// 正在生成 AI 审核分享链接的票据 id，避免同一行重复点击
+const aiReviewLoadingId = ref('')
+// 清单级 AI 审核生成中
+const aiReviewListLoading = ref(false)
+const reimburseType = ref('RBSM006')
+const pushTypeShow = ref(false)
+const pushing = ref(false)
 const pushInfo = ref(null)
 const walletState = ref({
   kind: 'checking',
@@ -349,6 +366,134 @@ function assistText(item) {
   if (biz === 'PRIVATE') return item.projectNo || list.value?.projectNo || ''
   return item.participants || ''
 }
+
+function receiptIdOf(item) {
+  return item?.receiptId || item?.id || ''
+}
+
+function isAiReviewLoading(item) {
+  return !!aiReviewLoadingId.value && aiReviewLoadingId.value === receiptIdOf(item)
+}
+
+// 后端没有按 ID 查用户的接口时，至少把当前登录人的 userId / ownerId 映射成姓名
+function buildPeopleMap() {
+  const profile = ownerStorage.getProfile() || {}
+  const name = profile.userName || profile.staffName || ''
+  const people = {}
+  if (!name) return people
+  if (profile.userId) people[profile.userId] = name
+  if (profile.ownerId) people[profile.ownerId] = name
+  return people
+}
+
+// 生成成功后统一打开短链并复制
+async function openPublishedShare(result, newTab) {
+  rememberRevokeToken(result.id, result.revokeToken)
+  let copied = false
+  try {
+    await copyToClipboard(result.shortUrl)
+    copied = true
+  } catch {
+    // 复制失败不影响打开页面
+  }
+  if (newTab && !newTab.closed) newTab.location.href = result.shortUrl
+  else window.open(result.shortUrl, '_blank', 'noopener')
+  showToast(copied ? '已复制分享链接并打开审核页' : '已打开审核页，请从地址栏复制链接')
+}
+
+// 票据级 AI 审核：先拉票据详情、历史、图片，再发布到 8080 分享服务
+async function openAiReview(item) {
+  const receiptId = receiptIdOf(item)
+  if (!receiptId || aiReviewLoadingId.value) return
+  if (!list.value?.id) {
+    showToast('清单信息缺失，无法生成分享')
+    return
+  }
+
+  // 先开空白页，避免异步生成后被浏览器当成弹窗拦截
+  const newTab = window.open('', '_blank')
+  aiReviewLoadingId.value = receiptId
+  try {
+    const [receipt, history] = await Promise.all([
+      api.getReceipt(receiptId),
+      api.getReceiptHistory(receiptId).catch(() => []),
+    ])
+    const images = await loadReceiptImages(receipt)
+
+    const countryCode = receipt.country || item.country || ''
+    const country = COUNTRIES[countryCode]
+    const countryLabel = country ? `${country.flag} ${country.name}` : countryCode
+    const expenseTypeLabel = typeStore.labelOf(
+      receipt.expenseType || receipt.expenseTypeCode || item.expenseType || '',
+    )
+    const bizTypeLabel = typeStore.bizLabelOf(receipt.bizType || item.bizType)
+
+    const payload = buildAiReviewPayload({
+      list: list.value,
+      item,
+      receipt,
+      history: Array.isArray(history) ? history : [],
+      images,
+      people: buildPeopleMap(),
+      expenseTypeLabel,
+      bizTypeLabel,
+      countryLabel,
+    })
+    // 票据级上限 2MB，超限先丢图片
+    ensurePayloadWithinLimit(payload, 2 * 1024 * 1024)
+
+    const result = await publishAiReviewShare({
+      scope: 'RECEIPT',
+      receiptId,
+      listId: list.value?.id,
+      title: list.value?.title
+        ? `${list.value.title} / ${receipt.num || receipt.id}`
+        : `AI审核 / ${receipt.num || receipt.id}`,
+      payload,
+    })
+    await openPublishedShare(result, newTab)
+    if (payload.imagesOmitted) showToast('图片过大已省略，已生成文字版分享')
+  } catch (e) {
+    if (newTab && !newTab.closed) newTab.close()
+    showToast(e.message || '生成审核页失败')
+  } finally {
+    aiReviewLoadingId.value = ''
+  }
+}
+
+// 清单级 AI 审核：只带文字信息，控制在 300KB 内
+async function openListAiReview() {
+  if (!list.value?.id || aiReviewListLoading.value) return
+
+  const newTab = window.open('', '_blank')
+  aiReviewListLoading.value = true
+  try {
+    const payload = buildAiReviewListPayload({
+      list: list.value,
+      items: list.value.items || [],
+      labelOf: (code) => typeStore.labelOf(code),
+      bizLabelOf: (code) => typeStore.bizLabelOf(code),
+      countryLabelOf: (code) => {
+        const country = COUNTRIES[code]
+        return country ? `${country.flag} ${country.name}` : code
+      },
+    })
+    ensurePayloadWithinLimit(payload, 300 * 1024)
+
+    const result = await publishAiReviewShare({
+      scope: 'LIST',
+      listId: list.value.id,
+      title: list.value.title || '费用清单',
+      payload,
+    })
+    await openPublishedShare(result, newTab)
+  } catch (e) {
+    if (newTab && !newTab.closed) newTab.close()
+    showToast(e.message || '生成清单审核页失败')
+  } finally {
+    aiReviewListLoading.value = false
+  }
+}
 // 明细里的辅助信息由 assistText 统一处理，不再单独维护金额与辅助信息函数
 
 // 打印：仅调用浏览器打印；BIP 清单没有打印状态接口，不做落库
@@ -442,13 +587,13 @@ async function removeList() {
       <div class="biz-table-wrap">
         <table class="biz-table">
           <thead>
-            <tr><th>#</th><th>日期</th><th>消费明细</th><th>总价</th><th>汇率</th><th>人民币</th><th>报账辅助信息</th><th>备注</th></tr>
+            <tr><th>#</th><th>日期</th><th>消费明细</th><th>总价</th><th>汇率</th><th>人民币</th><th>报账辅助信息</th><th>备注</th><th>AI审核</th></tr>
           </thead>
           <tbody>
             <!-- 按币种分组：每种币种单独一块并可折叠；块内小计，避免不同币种直接相加 -->
             <template v-for="(group, gi) in groupedItems" :key="group.currency">
               <tr v-if="groupedItems.length > 1" class="group-row" @click="toggleGroup(group.currency)">
-                <td colspan="8">
+                <td colspan="9">
                   <span class="group-caret">{{ isGroupCollapsed(group.currency) ? '▸' : '▾' }}</span>
                   {{ group.currency }} · {{ group.items.length }} 张
                   <span class="group-sum">
@@ -466,6 +611,14 @@ async function removeList() {
                   <td class="tnum">{{ fmtRmb(it.rmb) }}</td>
                   <td style="font-size:10px;color:var(--text-secondary)">{{ assistText(it) }}</td>
                   <td style="font-size:10px;color:var(--text-secondary)">{{ it.remark }}</td>
+                  <td class="ai-review-cell">
+                    <button
+                      class="ai-review-link"
+                      type="button"
+                      :disabled="isAiReviewLoading(it)"
+                      @click="openAiReview(it)"
+                    >{{ isAiReviewLoading(it) ? '生成中…' : 'AI审核' }}</button>
+                  </td>
                 </tr>
                 <tr v-if="groupedItems.length > 1" class="group-total">
                   <td colspan="3">小计（{{ group.currency }}）</td>
@@ -538,7 +691,15 @@ async function removeList() {
           @click="pushToBip"
         >{{ pushButtonLabel }}</button>
         <button v-if="list.status === 'pushed'" class="btn btn-outline" disabled>已推送 {{ pushInfo?.reimburseNo || '' }}</button>
-        <button class="btn btn-outline" @click="confirmPrint()">🖨️ 打印清单</button>
+        <button
+          v-if="['draft', 'rejected'].includes(list.status)"
+          class="btn btn-outline"
+          style="color:var(--danger);border-color:var(--danger)"
+          @click="removeList()"
+        >🗑️ 删除清单</button>
+        <button class="btn btn-outline" :disabled="aiReviewListLoading" @click="openListAiReview">
+          {{ aiReviewListLoading ? 'AI审核生成中…' : '🤖 AI辅助审核（整单）' }}
+        </button>
         <button class="btn btn-outline" :disabled="exporting" @click="exportDetail()">
           {{ exporting ? '导出中…' : '⬇️ 导出明细' }}
         </button>
@@ -690,5 +851,25 @@ async function removeList() {
   margin-top: 4px;
   color: var(--danger);
   overflow-wrap: anywhere;
+}
+
+/* 每行 AI 审核入口 */
+.ai-review-cell {
+  text-align: center;
+}
+.ai-review-link {
+  border: none;
+  background: none;
+  padding: 2px 0;
+  color: var(--primary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ai-review-link:disabled {
+  color: var(--text-tertiary);
+  cursor: default;
 }
 </style>

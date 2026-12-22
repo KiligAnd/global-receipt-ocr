@@ -35,7 +35,7 @@ async function onPickImage(e) {
   const picked = []
   for (const file of files) {
     if (!isAcceptedFile(file)) {
-      showToast(`${file.name} 格式不支持（仅 jpg / png / bmp / pdf）`)
+      showToast(`${file.name} 格式不支持（仅 jpg / jpeg / png / pdf）`)
       continue
     }
     if (file.size > MAX_UPLOAD_BYTES) {
@@ -187,7 +187,7 @@ function uploadFileName(blob) {
         <div v-if="!images.length" class="upload-zone" @click="$refs.fileInput.click()">
           <span class="upload-icon">📷</span>
           <div class="upload-text">拍照或上传票据图片</div>
-          <div class="upload-hint">支持 JPG / PNG / BMP / PDF，单个文件最大10MB</div>
+          <div class="upload-hint">支持 JPG/JPEG/PNG/PDF，单个文件最大10MB</div>
           <div class="upload-hint">长票据可分段拍摄，最多5张，按添加顺序拼接</div>
           <div class="upload-hint">
             PDF 只能单独上传，会按页识别并逐页确认

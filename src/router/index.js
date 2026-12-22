@@ -14,6 +14,8 @@ const routes = [
   { path: '/trip/:id', name: 'trip-detail', component: () => import('@/views/trip-detail/index.vue'), meta: { title: '行程详情' } },
   { path: '/list/new', name: 'list-new', component: () => import('@/views/list-new/index.vue'), meta: { title: '创建费用清单' } },
   { path: '/list/:id', name: 'list-detail', component: () => import('@/views/list-detail/index.vue'), meta: { title: '清单详情' } },
+  // 公开只读分享页：数据全部在链接里，不需要登录，也不调用网关接口
+  { path: '/ai-review/share', name: 'ai-review-share', component: () => import('@/views/ai-review/share.vue'), meta: { title: 'AI辅助审核', public: true } },
   { path: '/lists', name: 'lists', component: () => import('@/views/lists/index.vue'), meta: { tab: 'lists', title: '我的清单' } },
   { path: '/me', name: 'me', component: () => import('@/views/me/index.vue'), meta: { tab: 'me', title: '我的' } },
 ]
@@ -26,6 +28,8 @@ const router = createRouter({
 // 身份来源：手机号换 ownerId 后存本地，没有 ownerId 一律先去登录页
 // 开发期若开启 VITE_DEV_BYPASS_AUTH，会先用默认手机号自动登录一次
 router.beforeEach(async (to) => {
+  // 公开分享页不依赖登录态，必须先放行
+  if (to.meta.public) return true
   if (to.name === 'login') return true
   if (ownerStorage.get()) return true
   if (await tryDevAutoLogin()) return true
