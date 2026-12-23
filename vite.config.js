@@ -7,6 +7,8 @@ import vue from '@vitejs/plugin-vue'
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const GATEWAY_TARGET = env.VITE_PROXY_URL || env.BIP_GATEWAY
+  // 只把 AI 辅助审核分享接口代理到 8080 分享服务，其他接口仍走测试环境
+  const AI_REVIEW_TARGET = env.VITE_AI_REVIEW_PROXY_URL || 'http://localhost:8080'
 
   return {
     plugins: [vue()],
@@ -29,6 +31,11 @@ export default defineConfig(({ mode }) => {
               proxyReq.removeHeader('origin')
             })
           },
+        },
+        '/ai-review-api': {
+          target: AI_REVIEW_TARGET,
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/ai-review-api/, ''),
         },
       },
     },
