@@ -19,7 +19,10 @@ export function normalizeWalletPushStatus(raw) {
       : '',
     taskStatus: text(source.taskStatus).toUpperCase(),
     safeToRetry: source.safeToRetry === true,
+    reimburseId: idText(source.reimburseId),
     reimburseNo: idText(source.reimburseNo),
+    reimburseStatus: text(source.reimburseStatus).toUpperCase(),
+    reimburseError: text(source.reimburseError),
     error: text(source.error),
     bills: Array.isArray(source.bills)
       ? source.bills.map((bill) => {
@@ -67,7 +70,16 @@ export function resolveWalletPushState(raw, { afterAttempt = false, requestError
   const explicitlyEmpty = Array.isArray(raw?.bills) && raw.bills.length === 0
 
   if (!status.taskStatus && bills.length === 0) {
-    if (status.pushTaskId || status.safeToRetry || status.error || status.reimburseNo || !explicitlyEmpty) {
+    if (
+      status.pushTaskId
+      || status.safeToRetry
+      || status.error
+      || status.reimburseId
+      || status.reimburseNo
+      || status.reimburseStatus
+      || status.reimburseError
+      || !explicitlyEmpty
+    ) {
       return uncertainState(status, requestError)
     }
     if (afterAttempt) {

@@ -11,8 +11,9 @@ import {
   isWalletPushLocked,
   waitForWalletPushStatus,
 } from '@/services/walletPush'
-import { publishAiReviewShare, rememberRevokeToken } from '@/services/aiReviewShareApi'
 import { REIMBURSE_TYPES } from '@/services/contract'
+/* 本地临时停用，待 AI 审核分享依赖补齐后恢复。
+import { publishAiReviewShare, rememberRevokeToken } from '@/services/aiReviewShareApi'
 import {
   buildAiReviewListPayload,
   buildAiReviewPayload,
@@ -20,7 +21,16 @@ import {
   ensurePayloadWithinLimit,
   loadReceiptImages,
 } from '@/utils/aiReviewShare'
+*/
+import {
+  isReimbursementDefinitiveFailure,
+  isReimbursementPreflightRejection,
+  reimbursementTitleFor,
+  resolveReimbursementPushState,
+  resolveReimbursementSubmitResult,
+} from '@/services/listReimbursement'
 import StatusBadge from '@/components/common/StatusBadge.vue'
+import ReimbursementDialog from './ReimbursementDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -50,7 +60,21 @@ const walletState = ref({
 const walletStatusRefreshing = ref(false)
 const pushActionBusy = ref(false)
 const walletAttempted = ref(false)
+const reportState = ref({
+  kind: 'checking',
+  reimburseStatus: '',
+  reimburseNo: '',
+  reimburseId: '',
+  reimburseError: '',
+  error: '',
+  message: '',
+})
+const reportDialogOpen = ref(false)
+const reportSubmitting = ref(false)
+const reportStatusRefreshing = ref(false)
+const reportSubmitError = ref('')
 let walletCheckSeq = 0
+let reportCheckSeq = 0
 
 onMounted(async () => {
   // 报销类型字典只用来显示名称，失败时用本地兜底，不阻塞详情
@@ -66,6 +90,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   walletCheckSeq += 1
+  reportCheckSeq += 1
 })
 
 async function load() {
@@ -196,7 +221,9 @@ async function checkWalletStatus({ afterAttempt = false, requestError = '', noti
         walletState.value = next
       },
     })
+    if (finalState?.kind === 'success' && current()) syncReportStatus(finalState)
     if (notify && finalState && current()) notifyWalletResult(finalState)
+    return finalState
   } finally {
     if (seq === walletCheckSeq) walletStatusRefreshing.value = false
   }
@@ -206,6 +233,7 @@ async function restoreWalletPushStatus() {
   if (!list.value) return
   if (isLegacyPushed.value || list.value.status === 'pushing') {
     pushInfo.value = await api.listPushStatus(list.value.id).catch(() => null)
+    if (pushInfo.value) syncReportStatus(pushInfo.value)
     return
   }
   if (!['draft', 'rejected'].includes(list.value.status)) return
@@ -218,6 +246,148 @@ async function refreshWalletStatus() {
   if (walletState.value.kind !== 'uncertain') return
   setWalletChecking('正在重新核对个人账单状态…')
   await checkWalletStatus({ afterAttempt: walletAttempted.value, notify: true })
+}
+
+function syncReportStatus(raw, options = {}) {
+  const next = resolveReimbursementPushState(raw, options)
+  reportState.value = next
+  return next
+}
+
+async function fetchReportStatus({
+  afterAttempt = false,
+  requestError = '',
+  preflightRejected = false,
+  ambiguousAttempt = false,
+} = {}) {
+  if (!list.value) return reportState.value
+  const listId = list.value.id
+  const seq = ++reportCheckSeq
+  const current = () => seq === reportCheckSeq && list.value?.id === listId
+  try {
+    const raw = await api.listPushStatus(listId)
+    if (!current()) return reportState.value
+    pushInfo.value = raw
+    const next = syncReportStatus(raw, {
+      afterAttempt,
+      requestError,
+      preflightRejected,
+      ambiguousAttempt,
+    })
+    if (
+      (next.kind === 'success' && list.value.status !== 'pushed')
+      || next.kind === 'failed'
+    ) await load()
+    return next
+  } catch (queryError) {
+    if (!current()) return reportState.value
+    const combinedError = [requestError, queryError?.message]
+      .filter(Boolean)
+      .join('；')
+    if (preflightRejected) {
+      return syncReportStatus({}, {
+        afterAttempt: true,
+        preflightRejected: true,
+        requestError: combinedError,
+      })
+    }
+    if (reportState.value.kind !== 'success') {
+      reportState.value = {
+        ...reportState.value,
+        kind: 'uncertain',
+        error: combinedError || '查询报销单状态失败',
+        message: '无法确认报销单状态，请稍后查询，暂不可重复生成',
+      }
+    }
+    return reportState.value
+  }
+}
+
+async function refreshReportStatus() {
+  if (
+    !list.value
+    || reportStatusRefreshing.value
+    || reportSubmitting.value
+    || reportState.value.kind === 'success'
+  ) return
+  reportStatusRefreshing.value = true
+  try {
+    const next = await fetchReportStatus({ afterAttempt: true })
+    if (next.kind === 'success') showToast('报销单已生成')
+    else if (next.kind === 'failed') showToast(next.error || '上次报销单未生成成功')
+    else showToast(next.error || next.message || '报销单结果仍需核对')
+  } finally {
+    reportStatusRefreshing.value = false
+  }
+}
+
+function openReimbursementDialog() {
+  if (!canGenerateReport.value) return
+  reportSubmitError.value = ''
+  reportDialogOpen.value = true
+}
+
+function setReportDialogOpen(show) {
+  if (reportSubmitting.value && !show) return
+  reportDialogOpen.value = show
+  if (!show) reportSubmitError.value = ''
+}
+
+async function submitReimbursement(body) {
+  if (!list.value || reportSubmitting.value || !canGenerateReport.value) return
+  reportSubmitting.value = true
+  reportSubmitError.value = ''
+  const listId = list.value.id
+  let result = null
+  let requestError = null
+  try {
+    result = await api.pushList(listId, body, list.value.version)
+  } catch (error) {
+    requestError = error
+  }
+
+  try {
+    let next = null
+    if (result) {
+      next = resolveReimbursementSubmitResult(result)
+      if (next.kind === 'success') {
+        pushInfo.value = {
+          ...(pushInfo.value || {}),
+          ...result,
+          reimburseStatus: 'SUCCESS',
+        }
+        reportState.value = next
+        reportDialogOpen.value = false
+        showToast('报销单已生成')
+        await load()
+        return
+      }
+    }
+
+    const preflightRejected = isReimbursementPreflightRejection(requestError)
+    const ambiguousAttempt = Boolean(requestError)
+      && !isReimbursementDefinitiveFailure(requestError)
+    next = await fetchReportStatus({
+      afterAttempt: true,
+      requestError: requestError?.message || '保存结果尚未确认，正在查询报销单状态',
+      preflightRejected,
+      ambiguousAttempt,
+    })
+    if (next.kind === 'success') {
+      reportDialogOpen.value = false
+      showToast('报销单已生成')
+      return
+    }
+    if (next.kind === 'failed' && !isLegacyPushed.value) {
+      reportSubmitError.value = next.error || requestError?.message || '报销单未生成成功'
+      return
+    }
+
+    reportDialogOpen.value = false
+    showToast(next.error || next.message || '报销单结果待核对，请先查询状态')
+  } finally {
+    reportSubmitting.value = false
+  }
 }
 
 async function submitWalletPush() {
@@ -250,7 +420,10 @@ async function submitWalletPush() {
         if (seq === walletCheckSeq) walletState.value = next
       },
     })
-    if (finalState && seq === walletCheckSeq) notifyWalletResult(finalState)
+    if (finalState && seq === walletCheckSeq) {
+      if (finalState.kind === 'success') syncReportStatus(finalState)
+      notifyWalletResult(finalState)
+    }
   } finally {
     if (seq === walletCheckSeq) walletStatusRefreshing.value = false
     pushActionBusy.value = false
@@ -294,6 +467,48 @@ const pushButtonLabel = computed(() => {
   if (walletState.value.kind === 'failed') return '重新推送 BIP'
   return '🚀 推送 BIP'
 })
+
+const supportsReimbursement = computed(() => ['TRAVEL', 'PRIVATE'].includes(list.value?.bizType))
+const reportTitle = computed(() => reimbursementTitleFor(list.value))
+const walletAllSucceeded = computed(() => walletState.value.kind === 'success')
+const canGenerateReport = computed(() => (
+  supportsReimbursement.value
+  && walletAllSucceeded.value
+  && ['draft', 'rejected'].includes(list.value?.status)
+  && !isLegacyPushed.value
+  && !reportSubmitting.value
+  && !reportStatusRefreshing.value
+  && ['ready', 'failed'].includes(reportState.value.kind)
+))
+const showReportCard = computed(() => (
+  supportsReimbursement.value
+  && (
+    walletAllSucceeded.value
+    || ['submitting', 'running', 'success', 'uncertain', 'failed'].includes(reportState.value.kind)
+  )
+))
+const reportStatusClass = computed(() => {
+  const kind = reportState.value.kind
+  if (kind === 'success') return 'is-success'
+  if (kind === 'failed' || kind === 'uncertain') return 'is-danger'
+  if (['checking', 'submitting', 'running'].includes(kind)) return 'is-warning'
+  return ''
+})
+const reportBadgeText = computed(() => {
+  if (reportState.value.kind === 'success') return '已生成'
+  if (reportState.value.kind === 'failed') return '生成失败'
+  if (reportState.value.kind === 'uncertain') return '待核对'
+  if (['checking', 'submitting', 'running'].includes(reportState.value.kind)) return '处理中'
+  return '待生成'
+})
+const reportButtonLabel = computed(() => (
+  reportState.value.kind === 'failed' ? `重新填写${reportTitle.value}` : `填写${reportTitle.value}`
+))
+const canQueryReport = computed(() => (
+  ['running', 'uncertain'].includes(reportState.value.kind)
+  && !reportStatusRefreshing.value
+  && !reportSubmitting.value
+))
 
 const walletStatusText = computed(() => (isLegacyPushed.value ? '' : walletState.value.message))
 const walletStatusClass = computed(() => {
@@ -367,6 +582,7 @@ function assistText(item) {
   return item.participants || ''
 }
 
+/* 本地临时停用 AI 审核分享。
 function receiptIdOf(item) {
   return item?.receiptId || item?.id || ''
 }
@@ -494,6 +710,7 @@ async function openListAiReview() {
     aiReviewListLoading.value = false
   }
 }
+*/
 // 明细里的辅助信息由 assistText 统一处理，不再单独维护金额与辅助信息函数
 
 // 打印：仅调用浏览器打印；BIP 清单没有打印状态接口，不做落库
@@ -587,13 +804,13 @@ async function removeList() {
       <div class="biz-table-wrap">
         <table class="biz-table">
           <thead>
-            <tr><th>#</th><th>日期</th><th>消费明细</th><th>总价</th><th>汇率</th><th>人民币</th><th>报账辅助信息</th><th>备注</th><th>AI审核</th></tr>
+            <tr><th>#</th><th>日期</th><th>消费明细</th><th>总价</th><th>汇率</th><th>人民币</th><th>报账辅助信息</th><th>备注</th></tr>
           </thead>
           <tbody>
             <!-- 按币种分组：每种币种单独一块并可折叠；块内小计，避免不同币种直接相加 -->
             <template v-for="(group, gi) in groupedItems" :key="group.currency">
               <tr v-if="groupedItems.length > 1" class="group-row" @click="toggleGroup(group.currency)">
-                <td colspan="9">
+                <td colspan="8">
                   <span class="group-caret">{{ isGroupCollapsed(group.currency) ? '▸' : '▾' }}</span>
                   {{ group.currency }} · {{ group.items.length }} 张
                   <span class="group-sum">
@@ -611,6 +828,7 @@ async function removeList() {
                   <td class="tnum">{{ fmtRmb(it.rmb) }}</td>
                   <td style="font-size:10px;color:var(--text-secondary)">{{ assistText(it) }}</td>
                   <td style="font-size:10px;color:var(--text-secondary)">{{ it.remark }}</td>
+                  <!-- 本地临时停用单票 AI 审核
                   <td class="ai-review-cell">
                     <button
                       class="ai-review-link"
@@ -619,6 +837,7 @@ async function removeList() {
                       @click="openAiReview(it)"
                     >{{ isAiReviewLoading(it) ? '生成中…' : 'AI审核' }}</button>
                   </td>
+                  -->
                 </tr>
                 <tr v-if="groupedItems.length > 1" class="group-total">
                   <td colspan="3">小计（{{ group.currency }}）</td>
@@ -683,6 +902,43 @@ async function removeList() {
         </div>
       </div>
 
+      <div v-if="showReportCard" class="card report-card">
+        <div class="wallet-card-head">
+          <div class="wallet-card-title">📄 {{ reportTitle }}</div>
+          <span class="wallet-card-badge" :class="reportStatusClass">{{ reportBadgeText }}</span>
+        </div>
+        <div
+          v-if="reportState.message || walletAllSucceeded"
+          class="wallet-note"
+          :class="reportStatusClass"
+        >
+          {{ reportState.message || '个人账单已全部生成，请确认报销单信息' }}
+        </div>
+        <div v-if="reportState.error" class="wallet-error">{{ reportState.error }}</div>
+        <div v-if="reportState.kind === 'success'" class="report-number">
+          报销单编号：{{ reportState.reimburseNo || reportState.reimburseId || '已生成' }}
+        </div>
+        <div v-if="canQueryReport || canGenerateReport" class="report-card-actions">
+          <button
+            v-if="canQueryReport"
+            class="btn btn-outline btn-sm"
+            type="button"
+            :disabled="reportStatusRefreshing"
+            @click="refreshReportStatus"
+          >
+            {{ reportStatusRefreshing ? '查询中…' : '查询报销单状态' }}
+          </button>
+          <button
+            v-if="canGenerateReport"
+            class="btn btn-primary btn-sm"
+            type="button"
+            @click="openReimbursementDialog"
+          >
+            {{ reportButtonLabel }}
+          </button>
+        </div>
+      </div>
+
       <div class="upload-actions no-print">
         <button
           v-if="['draft', 'rejected'].includes(list.status)"
@@ -697,9 +953,11 @@ async function removeList() {
           style="color:var(--danger);border-color:var(--danger)"
           @click="removeList()"
         >🗑️ 删除清单</button>
+        <!-- 本地临时停用整单 AI 审核
         <button class="btn btn-outline" :disabled="aiReviewListLoading" @click="openListAiReview">
           {{ aiReviewListLoading ? 'AI审核生成中…' : '🤖 AI辅助审核（整单）' }}
         </button>
+        -->
         <button class="btn btn-outline" :disabled="exporting" @click="exportDetail()">
           {{ exporting ? '导出中…' : '⬇️ 导出明细' }}
         </button>
@@ -722,6 +980,16 @@ async function removeList() {
     <div v-else class="page-body">
       <div class="card text-center text-secondary" style="padding:36px 0">加载中…</div>
     </div>
+
+    <ReimbursementDialog
+      v-if="list"
+      :show="reportDialogOpen"
+      :list="list"
+      :busy="reportSubmitting"
+      :submit-error="reportSubmitError"
+      @update:show="setReportDialogOpen"
+      @submit="submitReimbursement"
+    />
   </div>
 </template>
 
@@ -871,5 +1139,23 @@ async function removeList() {
 .ai-review-link:disabled {
   color: var(--text-tertiary);
   cursor: default;
+}
+.report-number {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--success-light);
+  color: var(--success);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.report-card-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.report-card-actions .btn {
+  flex: 1;
 }
 </style>

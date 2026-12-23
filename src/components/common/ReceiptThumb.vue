@@ -2,13 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, resolveImageUrl } from '@/services/api'
 
-// 票据缩略图。
-// 现状：列表接口不返回图片字段，旧的按页取图接口已下线，只有详情接口带 images[0].url。
-// 而这张图是原图（38 万～67 万字节），一屏十几张同时下载会互相抢带宽，所以这里做四件事：
-// 1) 滚到附近才取图，提前 600px 预取，滚动到位时通常已经下好；
-// 2) 全局并发限 3，避免一次性把带宽占满；
-// 3) 取到的 fileId 写本地缓存，再次进列表不必重新问详情，直接下图片；
-// 4) 等待期间显示骨架块，出图后淡入，避免"一片空白突然跳图"。
+// 已保存票据与详情页一致，优先按票据 ID 取第一页。
+// 仅当按页取图失败时，才需要查询或复用旧的首图地址。
 const THUMB_CACHE_PREFIX = 'ocr_thumb_file_'
 // 缓存 7 天：票据换图的概率很低，但也不能永久信任
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000
@@ -85,7 +80,8 @@ const boxRef = ref(null)
 const failed = ref(false)
 const loading = ref(false)
 const loadedUrl = ref('')
-let visible = false
+const visible = ref(false)
+const useFallback = ref(false)
 let observer = null
 
 // 票据自带的首图地址：详情页用得到，后端将来在列表接口补首图后也会走这里
@@ -95,13 +91,31 @@ const inlineUrl = computed(() => {
   return receipt.imageUrl || receipt.images?.[0]?.url || ''
 })
 
-const src = computed(() => {
-  if (failed.value) return ''
-  if (inlineUrl.value) return resolveImageUrl(inlineUrl.value)
-  return loadedUrl.value
+const pageUrl = computed(() => {
+  const r = props.receipt
+  if (!r?.id || r.draft) return ''
+  if (inlineUrl.value && !inlineUrl.value.startsWith('/api/files/')) return ''
+  return api.receiptImageUrl(r.id, 1)
 })
 
-// 按票据 id 取首图：先看内存/本地缓存，都没有才请求详情
+const src = computed(() => {
+  if (!visible.value || failed.value) return ''
+  if (pageUrl.value && !useFallback.value) return pageUrl.value
+  const alternate = inlineUrl.value ? resolveImageUrl(inlineUrl.value) : loadedUrl.value
+  return alternate === pageUrl.value ? '' : alternate
+})
+
+function onImageError(event) {
+  if (event.target.getAttribute('src') !== src.value) return
+  if (!pageUrl.value || useFallback.value) {
+    failed.value = true
+    return
+  }
+  useFallback.value = true
+  if (!inlineUrl.value) loadImage(props.receipt.id)
+}
+
+// 回退到旧文件地址：先看内存/本地缓存，都没有才请求详情
 async function loadImage(id) {
   if (!id) return
   if (props.receipt?.draft) return
@@ -124,7 +138,7 @@ async function loadImage(id) {
 
   loading.value = true
   const raw = await requestFirstImage(id)
-  if (props.receipt?.id !== id) return
+  if (props.receipt?.id !== id || !useFallback.value) return
   loading.value = false
   if (raw) loadedUrl.value = resolveImageUrl(raw)
 }
@@ -134,8 +148,7 @@ onMounted(() => {
   observer = new IntersectionObserver((entries) => {
     const entry = entries[0]
     if (!entry || !entry.isIntersecting) return
-    visible = true
-    loadImage(props.receipt?.id)
+    visible.value = true
     // 只需要知道第一次进入视口，之后不再观察
     observer.disconnect()
   }, { rootMargin: '600px 0px' })
@@ -148,19 +161,19 @@ onBeforeUnmount(() => {
 
 // 同一个组件实例可能被列表复用，换票时重置状态；已经可见的新票要立刻补图
 watch(
-  () => props.receipt?.id,
-  (id) => {
+  [() => props.receipt?.id, () => props.receipt?.draft, inlineUrl],
+  () => {
     failed.value = false
+    useFallback.value = false
     loading.value = false
     loadedUrl.value = ''
-    if (id && visible) loadImage(id)
   },
 )
 </script>
 
 <template>
   <span ref="boxRef" class="thumb-box">
-    <img v-if="src" class="thumb-img" :src="src" loading="lazy" decoding="async" alt="" @error="failed = true">
+    <img v-if="src" class="thumb-img" :src="src" loading="lazy" decoding="async" alt="" @error="onImageError">
     <span v-else-if="loading" class="thumb-skeleton"></span>
     <span v-else>🧾</span>
   </span>
