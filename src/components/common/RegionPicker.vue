@@ -57,7 +57,6 @@ async function search() {
   error.value = ''
   try {
     const rows = await api.regions({
-      country: props.country,
       keyword: word,
       limit: SEARCH_LIMIT,
     })
@@ -118,11 +117,10 @@ onBeforeUnmount(clearSearchTimer)
     <div class="rp-header">{{ title }}</div>
     <van-search
       v-model="keyword"
-      :placeholder="country ? '输入中文城市名称或编码搜索，如 雅加达 / JK' : '请先选择出差国家'"
+      :placeholder="'输入中文城市名称或编码搜索，如 雅加达 / 广州 / JK'"
     />
-    <div v-if="!country" class="rp-empty">请先在票据上选择出差国家</div>
-    <div v-else-if="!keyword.trim()" class="rp-empty">
-      输入中文城市名称或编码后搜索，如 雅加达 / JK
+    <div v-if="!keyword.trim()" class="rp-empty">
+      输入中文城市名称或编码后搜索，如 雅加达 / 广州 / JK
     </div>
     <div v-else-if="loading" class="rp-empty">搜索中…</div>
     <div v-else-if="error" class="rp-error">
