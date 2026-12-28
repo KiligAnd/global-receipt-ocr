@@ -112,6 +112,11 @@ const tripLabel = computed(() => multiLabel(tripFilters.value, tripFilterOptions
 const countryLabel = computed(() => multiLabel(countriesFilter.value, countryFilterOptions.value, '全部国家', '个国家'))
 
 const tripNameOf = (id) => tripStore.trips.find((t) => t.id === id)?.title || ''
+const walletLabel = (status) => ({
+  SUCCESS: '账单已生成',
+  FAILED: '账单失败',
+  UNKNOWN: '账单待核对',
+}[status] || status)
 
 // ===== 过滤（当前在本地过滤，数据量上来后可切到服务端查询参数）=====
 const keywordLower = computed(() => appliedKeyword.value.toLowerCase())
@@ -307,6 +312,7 @@ function batchDelete() {
 
 // 失败票据重试识别
 const retryingId = ref('')
+const retryWalletId = ref('')
 
 async function retryOne(r) {
   if (retryingId.value) return
@@ -319,6 +325,20 @@ async function retryOne(r) {
     showToast(e.message || '重试失败')
   } finally {
     retryingId.value = ''
+  }
+}
+
+async function retryWalletOne(r) {
+  if (retryWalletId.value) return
+  retryWalletId.value = r.id
+  try {
+    const updated = await api.retryWallet(r.id)
+    receiptStore.applyReceipt(updated)
+    showToast(updated.walletStatus === 'SUCCESS' ? '个人账单已生成' : '个人账单重试已提交')
+  } catch (e) {
+    showToast(e.message || '个人账单重试失败')
+  } finally {
+    retryWalletId.value = ''
   }
 }
 
@@ -418,11 +438,22 @@ async function retryOne(r) {
               {{ retryingId === r.id ? '提交中…' : '重试' }}
             </button>
           </div>
+          <div v-if="r.walletStatus === 'FAILED'" class="rc-fail">
+            <span class="rc-fail-text">个人账单生成失败</span>
+            <button class="rc-retry" type="button" @click.stop="retryWalletOne(r)">
+              {{ retryWalletId === r.id ? '提交中…' : '重试' }}
+            </button>
+          </div>
         </div>
 
         <!-- 状态在上、金额在下，纵向对齐 -->
         <div class="rc-right">
           <StatusBadge :status="r.status" />
+            <span
+              v-if="r.walletStatus"
+              class="rc-wallet"
+              :class="r.walletStatus.toLowerCase()"
+            >{{ walletLabel(r.walletStatus) }}</span>
           <span class="rc-amt">{{ rmbOf(r) }}</span>
         </div>
       </div>
@@ -715,6 +746,16 @@ async function retryOne(r) {
   gap: 8px;
   margin-top: 4px;
 }
+.rc-wallet {
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.rc-wallet.success { color: #0f9d58; background: #e8f7ee; }
+.rc-wallet.failed { color: #dc2626; background: #fdeceb; }
+.rc-wallet.unknown { color: #b45309; background: #fff7e6; }
 .rc-fail-text {
   flex: 1;
   min-width: 0;

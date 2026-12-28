@@ -288,6 +288,9 @@ function submit() {
 .report-details-body .form-group:first-child {
   margin-top: 11px;
 }
+.report-details-body .form-row {
+  align-items: end;
+}
 .report-error {
   margin-top: 10px;
   padding: 9px 11px;

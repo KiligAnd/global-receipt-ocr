@@ -2,8 +2,6 @@
 const tabs = [
   { to: '/', label: '首页', icon: '🏠' },
   { to: '/receipts', label: '票据', icon: '🧾' },
-  { to: '/lists', label: '清单', icon: '📋' },
-  { to: '/me', label: '我的', icon: '👤' },
 ]
 </script>
 

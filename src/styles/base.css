@@ -422,6 +422,9 @@ body {
   grid-template-columns: 1fr 1fr;
   gap: 10px;
 }
+.quick-grid.two {
+  grid-template-columns: 1fr;
+}
 .quick-btn {
   background: var(--card);
   border-radius: var(--radius-lg);
@@ -454,6 +457,9 @@ body {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 10px;
+}
+.stat-grid.two {
+  grid-template-columns: repeat(2, 1fr);
 }
 .stat-cell {
   background: var(--card);

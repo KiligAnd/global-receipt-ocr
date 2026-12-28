@@ -88,6 +88,25 @@ export const api = {
     gatewayRequest(`/api/voucher/consumption-types/check?bizType=${encodeURIComponent(bizType)}&code=${encodeURIComponent(code)}`),
   exchangeRate: (currency, date) =>
     gatewayRequest(`/api/voucher/exchange-rate?currency=${encodeURIComponent(currency)}&date=${encodeURIComponent(date)}`),
+  regions: async ({ country, parentId, keyword, limit = 50 } = {}) => {
+    const query = new URLSearchParams()
+    if (country) query.set('country', String(country).trim())
+    if (parentId) query.set('parentId', String(parentId).trim())
+    if (keyword) query.set('keyword', String(keyword).trim())
+    query.set('limit', String(Math.min(Math.max(Number(limit) || 50, 1), 200)))
+    const data = await gatewayRequest(`/api/meta/regions?${query.toString()}`)
+    const rows = Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : [])
+    return rows.map((item) => ({
+      id: item?.id != null ? String(item.id) : '',
+      code: item?.code ?? '',
+      name: item?.name ?? '',
+      pathName: item?.pathName ?? item?.path_name ?? '',
+      level: item?.level ?? null,
+      parentId: item?.parentId ?? item?.parent_id ?? '',
+      countryCode: item?.countryCode ?? item?.country_code ?? '',
+      isEnd: item?.isEnd ?? item?.is_end ?? 0,
+    }))
+  },
 
   // ===== 票据 =====
   listReceipts: async () => {
@@ -105,6 +124,8 @@ export const api = {
     const d = await gatewayRequest(`/api/receipts/${id}/retry`, { method: 'POST', body: {} })
     return receiptToView(d, await ensureCurrencyDigits())
   },
+  retryWallet: (id) =>
+    gatewayRequest(`/api/receipts/${id}/wallet/retry`, { method: 'POST', body: {} }),
   confirmReceipt: async (id, data = {}) => {
     const digits = await ensureCurrencyDigits()
     const currency = data.currency || 'CNY'
@@ -119,6 +140,14 @@ export const api = {
     if (data.bizType != null) body.bizType = data.bizType
     if (data.participants != null) body.participants = data.participants
     if (data.projectNo != null) body.projectNo = data.projectNo
+    if (data.startCityId != null) body.startCityId = data.startCityId
+    if (data.startCityCode != null) body.startCityCode = data.startCityCode
+    if (data.startCityName != null) body.startCityName = data.startCityName
+    if (data.destCityId != null) body.destCityId = data.destCityId
+    if (data.destCityCode != null) body.destCityCode = data.destCityCode
+    if (data.destCityName != null) body.destCityName = data.destCityName
+    if (data.exchangeRate != null) body.exchangeRate = data.exchangeRate
+    if (data.exchangeRateDate != null) body.exchangeRateDate = data.exchangeRateDate
     if (Array.isArray(data.details)) {
       body.items = detailsToItems(data.details)
     } else if (Array.isArray(data.items)) {

@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { showToast, showConfirmDialog } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import CountryPicker from '@/components/common/CountryPicker.vue'
+import RegionPicker from '@/components/common/RegionPicker.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import { fmtRmb } from '@/utils/format'
 import { api, resolveImageUrl } from '@/services/api'
@@ -36,6 +37,17 @@ const currencyCode = computed(() => receipt.value?.currency || countryInfo.value
 // 已确认且未入清单的票据允许再修改；已使用/已入清单的只能看
 const editing = ref(false)
 const canEdit = computed(() => receipt.value?.status === 'confirmed' && !receipt.value?.listId)
+// 已生成或结果未知的个人账单会锁定关键字段；UNKNOWN（结果待核对）不允许删除
+const walletLocked = computed(() => ['SUCCESS', 'UNKNOWN'].includes(receipt.value?.walletStatus))
+const walletState = computed(() => {
+  const status = receipt.value?.walletStatus
+  if (status === 'SUCCESS') {
+    return { text: `个人账单已生成${receipt.value.walletBillId ? `，账单ID ${receipt.value.walletBillId}` : ''}`, cls: 'ok' }
+  }
+  if (status === 'UNKNOWN') return { text: '个人账单结果待核对，请先核对 BIP', cls: 'warn' }
+  if (status === 'FAILED') return { text: '个人账单生成失败，可重试', cls: 'fail' }
+  return null
+})
 // 库内数据展示态（待确认之外、且没点修改）
 const storedView = computed(() => !!receipt.value && receipt.value.status !== 'pending' && !editing.value)
 // 只读：不能编辑与提交
@@ -83,6 +95,10 @@ const form = reactive({
 const submitting = ref(false)
 const showTypePicker = ref(false)
 const showCountryPicker = ref(false)
+const startCity = ref(null)
+const destCity = ref(null)
+const showCityPicker = ref(false)
+const cityPickerTarget = ref('start')
 
 onMounted(async () => {
   // 先加载消费类型字典，保证新识别结果的 BIP 编码能映射成名称
@@ -108,8 +124,22 @@ onMounted(async () => {
 const rateInfo = ref(null)
 const rateLoading = ref(false)
 const rateError = ref('')
+const manualRate = ref('')
+const manualRateDate = ref('')
 let rateTimer = null
 let rateSeq = 0
+
+// 自动汇率查询失败才允许手填；自动取到时仍由服务端查询并锁定
+const rateMissing = computed(() =>
+  currencyCode.value !== 'CNY' && !storedView.value && !rateLoading.value && !rateInfo.value && !!rateError.value
+)
+
+const manualRateData = computed(() => {
+  if (!rateMissing.value) return null
+  const rate = Number(manualRate.value)
+  if (!Number.isFinite(rate) || rate <= 0 || !manualRateDate.value) return null
+  return { rate, rateDate: manualRateDate.value, source: 'MANUAL', warning: null }
+})
 
 // 库内展示态直接用确认时存下的汇率，不再请求
 const rateData = computed(() => {
@@ -118,7 +148,7 @@ const rateData = computed(() => {
     if (!r || r.rate == null) return null
     return { rate: r.rate, rateDate: r.rateDate, source: r.rateSource, warning: null }
   }
-  return rateInfo.value
+  return rateInfo.value || manualRateData.value
 })
 
 const rateDisplay = computed(() => {
@@ -151,7 +181,7 @@ const rateRmbDisplay = computed(() => {
 const rateHint = computed(() => {
   if (currencyCode.value === 'CNY') return ''
   const data = rateData.value
-  if (!data) return rateError.value
+  if (!data) return rateMissing.value ? '未查到自动汇率，请手工填写汇率和汇率日期' : rateError.value
   if (data.rateDate && form.date && data.rateDate !== form.date) {
     return `票据日期 ${form.date}，采用 ${data.rateDate} 的汇率`
   }
@@ -183,10 +213,16 @@ async function loadRate() {
   }
 }
 
+watch(rateMissing, (missing) => {
+  if (!missing) return
+  if (!manualRateDate.value) manualRateDate.value = form.date || ''
+})
+
 // 票据日期或币种变化后重新取汇率；防抖避免选日期时连续请求
 watch([() => form.date, currencyCode], () => {
   if (readonly.value || !receipt.value) return
   rateInfo.value = null
+  if (rateMissing.value) manualRateDate.value = form.date || ''
   clearTimeout(rateTimer)
   rateTimer = setTimeout(loadRate, 300)
 })
@@ -210,6 +246,24 @@ function cancelEdit() {
   editing.value = false
   rateInfo.value = null
   rateError.value = ''
+  manualRate.value = ''
+  manualRateDate.value = ''
+}
+
+async function retryWallet() {
+  if (!receipt.value || retryWallet.busy) return
+  retryWallet.busy = true
+  try {
+    const updated = await api.retryWallet(receipt.value.id)
+    receipt.value = updated
+    receiptStore.applyReceipt(updated)
+    applyDraft()
+    showToast(updated.walletStatus === 'SUCCESS' ? '个人账单已生成' : '个人账单重试已提交')
+  } catch (e) {
+    showToast(e.message || '个人账单重试失败')
+  } finally {
+    retryWallet.busy = false
+  }
 }
 
 // ===== 只读票据的行程与删除操作（原票据弹层能力，迁到这里）=====
@@ -267,6 +321,10 @@ async function onTripSelect(action) {
 
 async function deleteReceipt() {
   if (!receipt.value || deleting.value) return
+  if (receipt.value.walletStatus === 'UNKNOWN') {
+    showToast('个人账单结果待核对，请先核对 BIP')
+    return
+  }
   try {
     await showConfirmDialog({
       title: '删除票据？',
@@ -350,7 +408,22 @@ const REVIEW_BAR = {
   WARNING: { cls: 'warn', text: '⚠ 存在需要核对的字段或差额，请逐项确认后提交' },
   MANUAL_REVIEW: { cls: 'danger', text: '✋ 关键字段缺失或金额不平，请核对票面并修正后提交' },
 }
-const reviewBar = computed(() => REVIEW_BAR[reviewStatus.value] || null)
+const cityMissingText = computed(() => {
+  if (!receipt.value) return ''
+  const missing = []
+  if (!hasCity(startCity.value)) missing.push('出发城市')
+  if (!hasCity(destCity.value)) missing.push('到达城市')
+  if (!missing.length) return ''
+  return `${readonly.value ? '缺少' : '请补充'}${missing.join('和')}`
+})
+const reviewBar = computed(() => {
+  const base = REVIEW_BAR[reviewStatus.value] || null
+  if (!cityMissingText.value) return base
+  if (reviewStatus.value === 'MANUAL_REVIEW' && base) {
+    return { cls: 'danger', text: `${base.text}；${cityMissingText.value}` }
+  }
+  return { cls: 'warn', text: `⚠ ${cityMissingText.value}` }
+})
 
 const warnings = computed(() => (Array.isArray(ocr.value.warnings) ? ocr.value.warnings : []))
 
@@ -385,6 +458,69 @@ const countryLabel = computed(() => {
   const c = COUNTRIES[form.country]
   return c ? `${c.flag} ${c.name}` : form.country
 })
+const cityPickerTitle = computed(() => (
+  cityPickerTarget.value === 'start' ? '选择出发城市' : '选择到达城市'
+))
+const cityPickerValue = computed(() => (
+  cityPickerTarget.value === 'start' ? startCity.value : destCity.value
+))
+const startCityLabel = computed(() => cityLabel(startCity.value, '请选择出发城市'))
+const destCityLabel = computed(() => cityLabel(destCity.value, '请选择到达城市'))
+
+function cityFromReceipt(record, kind) {
+  if (!record) return null
+  const prefix = kind === 'start' ? 'startCity' : 'destCity'
+  const snakePrefix = kind === 'start' ? 'start_city' : 'dest_city'
+  const id = record[`${prefix}Id`] ?? record[`${snakePrefix}_id`]
+  const code = record[`${prefix}Code`] ?? record[`${snakePrefix}_code`]
+  const name = record[`${prefix}Name`] ?? record[`${snakePrefix}_name`]
+  if (!id && !code && !name) return null
+  return {
+    id: id != null ? String(id) : '',
+    code: code != null ? String(code) : '',
+    name: name != null ? String(name) : '',
+  }
+}
+
+function cityLabel(city, placeholder) {
+  if (city?.name || city?.code || city?.id) {
+    return city.name || city.code || city.id
+  }
+  return readonly.value ? '—' : placeholder
+}
+
+function hasCity(city) {
+  return Boolean(city && (city.id || city.code || city.name))
+}
+
+function openCityPicker(target) {
+  if (readonly.value || walletLocked.value) return
+  if (!form.country) return showToast('请先选择出差国家')
+  cityPickerTarget.value = target
+  showCityPicker.value = true
+}
+
+function onCityPicked(city) {
+  const picked = city && hasCity(city)
+    ? {
+      id: city.id ? String(city.id) : '',
+      code: city.code ? String(city.code) : '',
+      name: city.name ? String(city.name) : '',
+    }
+    : null
+  if (cityPickerTarget.value === 'start') startCity.value = picked
+  else destCity.value = picked
+}
+
+function onCountryChange(country) {
+  const next = country || ''
+  if (next === form.country) return
+  form.country = next
+  startCity.value = null
+  destCity.value = null
+  showCityPicker.value = false
+}
+
 const typeLabel = computed(() => typeStore.labelOf(form.expenseType))
 // 输入框里展示“图标 + 名称”，与录入页保持一致
 const typeDisplay = computed(() => `${typeStore.iconOf(form.expenseType)} ${typeLabel.value}`)
@@ -663,6 +799,8 @@ function applyDraft() {
   form.participants = r.participants || ''
   form.projectNo = r.projectNo || ''
   form.country = r.country || ''
+  startCity.value = cityFromReceipt(r, 'start')
+  destCity.value = cityFromReceipt(r, 'dest')
   // 消费类型：优先库里已落的中文名，其次识别建议，最后暂存值
   // 老数据存的是类别（material），转成该类别下第一个可选名称，保证下拉能匹配到选项
   const exactName = typeStore.nameOfCode(r.expenseTypeCode) || r.expenseTypeName || ''
@@ -764,6 +902,8 @@ async function confirmReceipt() {
   if (!Number.isFinite(total) || total <= 0) return showToast('请填写正确的总价')
   if (!form.date) return showToast('请选择日期')
   if (!form.country) return showToast('请选择出差国家')
+  if (!hasCity(startCity.value)) return showToast('出发城市不能为空')
+  if (!hasCity(destCity.value)) return showToast('到达城市不能为空')
   // 消费类型必填：字典异常导致空值时拦截，让业务员先选类型
   if (!form.expenseType) {
     showToast('请选择消费类型')
@@ -782,11 +922,23 @@ async function confirmReceipt() {
     showAssistSheet.value = true
     return
   }
-  // 外币必须有汇率才能确认；取不到就重新请求一次，绝不让人工填
   if (currencyCode.value !== 'CNY' && !rateData.value) {
-    showToast(rateError.value || '汇率获取中，请稍候重试')
-    if (!rateLoading.value) loadRate()
-    return
+    if (rateMissing.value) {
+      const rate = Number(manualRate.value)
+      if (!Number.isFinite(rate) || rate <= 0) {
+        showToast('未查到自动汇率，请手工填写汇率')
+        return
+      }
+      if (!manualRateDate.value) {
+        manualRateDate.value = form.date
+        showToast('请选择汇率日期')
+        return
+      }
+    } else {
+      showToast(rateError.value || '汇率获取中，请稍候重试')
+      if (!rateLoading.value) loadRate()
+      return
+    }
   }
   if (!await checkConsumptionType()) return
   if (submitting.value) return
@@ -824,6 +976,14 @@ async function confirmReceipt() {
         attachmentAss: receipt.value.attachmentAss || 'ocr',
         splitId: receipt.value.splitId,
         page: receipt.value.page,
+        exchangeRate: manualRateData.value?.rate ?? null,
+        exchangeRateDate: manualRateData.value?.rateDate ?? null,
+        startCityId: startCity.value?.id || null,
+        startCityCode: startCity.value?.code || null,
+        startCityName: startCity.value?.name || null,
+        destCityId: destCity.value?.id || null,
+        destCityCode: destCity.value?.code || null,
+        destCityName: destCity.value?.name || null,
         bizType: form.bizType,
         projectNo: bizType.value === 'PRIVATE' ? form.projectNo.trim() : null,
         participants: bizType.value === 'TRAVEL' ? form.participants.trim() : null,
@@ -843,6 +1003,9 @@ async function confirmReceipt() {
       }))
       const savedSplitId = receipt.value.splitId
       receiptStore.applyReceipt(confirmed)
+      if (confirmed.walletStatus === 'FAILED') showToast('个人账单生成失败，可重试')
+      else if (confirmed.walletStatus === 'UNKNOWN') showToast('个人账单结果待核对')
+      else if (confirmed.walletStatus === 'SUCCESS') showToast('个人账单已生成')
       const nextDraft = receiptStore.advanceDraft()
       if (nextDraft) {
         if (savedSplitId && nextDraft.splitId !== savedSplitId) {
@@ -884,11 +1047,23 @@ async function confirmReceipt() {
       imageSha256: receipt.value.imageSha256 || receipt.value.images?.[0]?.sha256 || null,
       attachmentAss: receipt.value.attachmentAss || 'ocr',
       details: cleanDetails(),
+      // PUT /update 只允许给未锁定汇率的票据补填；已锁定由后端返回 RATE_LOCKED
+      exchangeRate: rateMissing.value ? Number(manualRate.value) : null,
+      exchangeRateDate: rateMissing.value ? manualRateDate.value : null,
+      startCityId: startCity.value?.id || null,
+      startCityCode: startCity.value?.code || null,
+      startCityName: startCity.value?.name || null,
+      destCityId: destCity.value?.id || null,
+      destCityCode: destCity.value?.code || null,
+      destCityName: destCity.value?.name || null,
       confidenceLevel: level.value,
       reviewStatus: ocr.value.reviewStatus ?? null,
       warnings: warnings.value,
     })
     receiptStore.applyReceipt(confirmed)
+    if (!editing.value && confirmed.walletStatus === 'FAILED') showToast('个人账单生成失败，可重试')
+    else if (!editing.value && confirmed.walletStatus === 'UNKNOWN') showToast('个人账单结果待核对')
+    else if (!editing.value && confirmed.walletStatus === 'SUCCESS') showToast('个人账单已生成')
     // 已确认票据的修改：保存后留在本页，回到只读展示
     if (editing.value) {
       receipt.value = confirmed
@@ -1002,6 +1177,27 @@ async function confirmReceipt() {
           </div>
         </div>
 
+        <div class="srow">
+          <div class="form-group">
+            <label class="form-label">出发城市 <span class="req-star">*</span></label>
+            <input
+              class="form-input picker-input"
+              readonly
+              :value="startCityLabel"
+              @click="openCityPicker('start')"
+            >
+          </div>
+          <div class="form-group">
+            <label class="form-label">到达城市 <span class="req-star">*</span></label>
+            <input
+              class="form-input picker-input"
+              readonly
+              :value="destCityLabel"
+              @click="openCityPicker('dest')"
+            >
+          </div>
+        </div>
+
         <!-- 第二排：消费类型 + 报销类型 -->
         <div class="srow">
           <div class="form-group">
@@ -1011,7 +1207,7 @@ async function confirmReceipt() {
                 建议置信 {{ ocr.expenseTypeConfidence }}
               </span>
             </label>
-            <input class="form-input picker-input" readonly :value="typeDisplay" @click="!readonly && (showTypePicker = true)">
+            <input class="form-input picker-input" readonly :value="typeDisplay" @click="!readonly && !walletLocked && (showTypePicker = true)">
             <div v-if="stagedTypeLabel && typeDiffersFromStage" class="type-diff">
               暂存时选择「{{ stagedTypeLabel }}」，识别为「{{ suggestedTypeLabel }}」，已按识别结果填写
             </div>
@@ -1037,15 +1233,32 @@ async function confirmReceipt() {
           </div>
         </div>
 
-        <!-- 第三排：汇率 + 汇率日期（服务端取，只读） -->
+        <!-- 第三排：汇率 + 汇率日期（自动查不到时允许手工补录） -->
         <div class="srow">
           <div class="form-group">
             <label class="form-label">汇率 <span class="req-star">*</span></label>
-            <div class="static-field tnum">{{ rateDisplay }}</div>
+            <input
+              v-if="rateMissing"
+              v-model="manualRate"
+              class="form-input tnum"
+              type="number"
+              min="0"
+              step="any"
+              placeholder="请填写当日汇率"
+              :disabled="walletLocked"
+            >
+            <div v-else class="static-field tnum">{{ rateDisplay }}</div>
           </div>
           <div class="form-group">
             <label class="form-label">汇率日期 <span class="req-star">*</span></label>
-            <div class="static-field tnum">{{ rateDateDisplay }}</div>
+            <input
+              v-if="rateMissing"
+              v-model="manualRateDate"
+              class="form-input"
+              type="date"
+              :disabled="walletLocked"
+            >
+            <div v-else class="static-field tnum">{{ rateDateDisplay }}</div>
           </div>
         </div>
 
@@ -1059,6 +1272,7 @@ async function confirmReceipt() {
 
       <!-- 核心字段（日期/商户/明细/金额/用途备注） -->
       <div class="card fade-up d1">
+        <div v-if="walletState" class="wallet-state" :class="walletState.cls">{{ walletState.text }}</div>
         <div class="form-group">
           <label class="form-label">
             日期 <span class="req-star">*</span>
@@ -1066,7 +1280,7 @@ async function confirmReceipt() {
               字段置信 {{ fieldConf('date') }}
             </span>
           </label>
-          <input v-model="form.date" type="date" class="form-input" :disabled="readonly">
+          <input v-model="form.date" type="date" class="form-input" :disabled="readonly || walletLocked">
           <div v-if="!form.date" style="font-size:11px;color:var(--warning);margin-top:4px">
             未识别到票面日期，请手动选择
           </div>
@@ -1096,11 +1310,11 @@ async function confirmReceipt() {
                 置信 {{ fieldConf('total') }}
               </span>
             </label>
-            <input v-model="form.total" type="number" inputmode="decimal" class="form-input tnum" placeholder="必填" :disabled="readonly">
+            <input v-model="form.total" type="number" inputmode="decimal" class="form-input tnum" placeholder="必填" :disabled="readonly || walletLocked">
           </div>
           <div class="form-group">
             <label class="form-label">票级税额</label>
-            <input v-model="form.taxAmount" type="number" inputmode="decimal" class="form-input tnum" placeholder="—" :disabled="readonly">
+            <input v-model="form.taxAmount" type="number" inputmode="decimal" class="form-input tnum" placeholder="—" :disabled="readonly || walletLocked">
           </div>
         </div>
 
@@ -1181,6 +1395,12 @@ async function confirmReceipt() {
             v-if="receipt.status === 'confirmed' || receipt.status === 'used'"
             class="btn btn-outline" :disabled="assigning" @click="openTripSheet"
           >🧳 {{ receipt.tripId ? '更换行程 / 移出' : '归入行程' }}</button>
+          <button
+            v-if="receipt.walletStatus === 'FAILED'"
+            class="btn btn-outline"
+            :disabled="retryWallet.busy"
+            @click="retryWallet"
+          >{{ retryWallet.busy ? '重试中…' : '💳 重试个人账单' }}</button>
           <button
             v-if="receipt.status !== 'used'"
             class="btn btn-outline" style="color:var(--danger);border-color:var(--danger)"
@@ -1263,7 +1483,18 @@ async function confirmReceipt() {
       </div>
     </van-popup>
 
-    <CountryPicker v-model:show="showCountryPicker" v-model="form.country" />
+    <RegionPicker
+      v-model:show="showCityPicker"
+      :country="form.country"
+      :title="cityPickerTitle"
+      :model-value="cityPickerValue"
+      @update:model-value="onCityPicked"
+    />
+    <CountryPicker
+      v-model:show="showCountryPicker"
+      :model-value="form.country"
+      @update:model-value="onCountryChange"
+    />
 
     <!-- 报销辅助信息：默认收起，点小箭头弹出；按报销类型只显示需要填的那一项 -->
     <van-popup v-model:show="showAssistSheet" position="bottom" round style="max-width:420px;left:50%;transform:translateX(-50%)">
@@ -1399,6 +1630,18 @@ async function confirmReceipt() {
 .assist-state { margin-left: auto; font-size: 11px; color: var(--text-tertiary); }
 .assist-row.warn .assist-state { color: var(--warning); }
 .assist-arrow { font-size: 12px; color: var(--text-tertiary); }
+
+/* 个人账单自动生成结果提示 */
+.wallet-state {
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.wallet-state.ok { background: #e8f7ee; color: #0f9d58; }
+.wallet-state.warn { background: #fff7e6; color: #b45309; }
+.wallet-state.fail { background: #fdeceb; color: #dc2626; }
 
 /* 明细合计与票面总额不一致时的提示 */
 .diff-note {

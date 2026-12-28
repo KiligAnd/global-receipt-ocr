@@ -14,8 +14,8 @@ const routes = [
   { path: '/trip/:id', name: 'trip-detail', component: () => import('@/views/trip-detail/index.vue'), meta: { title: '行程详情' } },
   { path: '/list/new', name: 'list-new', component: () => import('@/views/list-new/index.vue'), meta: { title: '创建费用清单' } },
   { path: '/list/:id', name: 'list-detail', component: () => import('@/views/list-detail/index.vue'), meta: { title: '清单详情' } },
-  // 公开只读分享页：数据全部在链接里，不需要登录，也不调用网关接口
-  { path: '/ai-review/share', name: 'ai-review-share', component: () => import('@/views/ai-review/share.vue'), meta: { title: 'AI辅助审核', public: true } },
+  // 本地临时停用，待 AI 审核分享页及依赖补齐后恢复。
+  // { path: '/ai-review/share', name: 'ai-review-share', component: () => import('@/views/ai-review/share.vue'), meta: { title: 'AI辅助审核', public: true } },
   { path: '/lists', name: 'lists', component: () => import('@/views/lists/index.vue'), meta: { tab: 'lists', title: '我的清单' } },
   { path: '/me', name: 'me', component: () => import('@/views/me/index.vue'), meta: { tab: 'me', title: '我的' } },
 ]
@@ -33,6 +33,8 @@ router.beforeEach(async (to) => {
   if (to.name === 'login') return true
   if (ownerStorage.get()) return true
   if (await tryDevAutoLogin()) return true
+  // 清单/我的入口暂时收敛；路由保留，便于后续新方案恢复
+  if (to.meta.tab === 'lists' || to.meta.tab === 'me') return { name: 'home' }
   return { name: 'login', query: { redirect: to.fullPath } }
 })
 
