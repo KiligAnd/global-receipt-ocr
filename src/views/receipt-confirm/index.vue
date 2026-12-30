@@ -696,58 +696,18 @@ function cleanDetails() {
 
 // ===== 金额汇总：明细合计 vs 票面总额 =====
 const round2 = (n) => Math.round(Number(n) * 100) / 100
-const sumOf = (key) => editableDetails.value.reduce((sum, d) => {
-  const v = Number(d[key])
-  return Number.isFinite(v) ? sum + v : sum
-}, 0)
 
 // 金额口径：gross=明细金额已含税；net=明细金额未税，税只写在票级
-// 老票据没有这个字段（null），判定时退回接口给的差额
 const amountLayer = computed(() => receipt.value?.amountLayer || null)
 
-// 票级税额：net 口径下它就是明细之外单独列出的那部分税
-const receiptTax = computed(() => {
-  const tax = Number(form.taxAmount)
-  return Number.isFinite(tax) ? tax : 0
-})
-
-const detailsGross = computed(() => round2(sumOf('amount')))
-// 与票面总额比较的明细合计：未税口径先把票级税额加回来，否则会误报“相差税额”
-const detailsWithTax = computed(() => {
-  if (amountLayer.value === 'net') return round2(detailsGross.value + receiptTax.value)
-  return detailsGross.value
-})
-
-// 实时差额：人工改过总价或明细后依然准确
-const grossDiff = computed(() => {
-  if (form.total === '' || form.total == null) return null
+const detailsAmountTotal = computed(() => round2(
+  cleanDetails().reduce((sum, item) => sum + (Number(item.amount) || 0), 0),
+))
+const detailsExceedHeader = computed(() => {
+  if (form.total === '' || form.total == null) return false
   const total = Number(form.total)
-  if (!Number.isFinite(total)) return null
-  return round2(total - detailsWithTax.value)
-})
-
-// 识别时接口按各自口径算好的差额：没有口径字段的老票据用它判断
-const apiAmountGap = computed(() => {
-  const gap = receipt.value?.amountGap
-  if (gap == null || !Number.isFinite(Number(gap))) return null
-  return Number(gap)
-})
-
-// 是否提示漏明细：新票据按实时差额；老票据优先信任接口差额
-const grossDiffVisible = computed(() => {
-  if (amountLayer.value) return grossDiff.value != null && Math.abs(grossDiff.value) > 0.01
-  if (apiAmountGap.value != null) return Math.abs(apiAmountGap.value) > 0.01
-  if (grossDiff.value == null) return false
-  // 兜底：差额刚好等于票级税额，说明税单独列示，不是漏明细
-  const diff = Math.abs(grossDiff.value)
-  if (receiptTax.value > 0 && Math.abs(diff - receiptTax.value) <= 0.01) return false
-  return diff > 0.01
-})
-
-// 提示里展示的差额：与上面的判定口径保持一致
-const shownGap = computed(() => {
-  if (!amountLayer.value && apiAmountGap.value != null) return apiAmountGap.value
-  return grossDiff.value
+  if (!Number.isFinite(total) || total <= 0) return false
+  return round2(detailsAmountTotal.value - total) > 0.01
 })
 
 // null统一显示"—"（规范：null=无法辨认或票面不存在，禁止默认填0或空串）
@@ -778,12 +738,11 @@ const detailLayerLabel = computed(() => {
   return ''
 })
 
-// 漏明细提示文案：未税口径把换算过程写出来，避免业务员看不懂差额从哪来
+// 仅在明细合计大于票头总价时提示，明细少行或相等不打扰业务员
 const diffNote = computed(() => {
-  if (amountLayer.value === 'net') {
-    return `明细未税金额 ${fmtAmt(detailsGross.value)} + 票级税额 ${fmtAmt(receiptTax.value)} = ${fmtAmt(detailsWithTax.value)}，与票面总额相差 ${shownGap.value}，请核对是否有遗漏明细`
-  }
-  return `明细价税合计与票面总额相差 ${shownGap.value}，请核对是否有遗漏明细`
+  if (!detailsExceedHeader.value) return ''
+  const excess = round2(detailsAmountTotal.value - Number(form.total))
+  return `明细合计 ${fmtAmt(detailsAmountTotal.value)} 大于票头总价 ${fmtAmt(form.total)}，超出 ${fmtAmt(excess)}；确认后仍按票头总价保存，请核对是否有重复明细`
 })
 
 // 票据切换/刷新（批量推进下一张或重新识别后）：表单与明细重置为该张识别结果
@@ -941,6 +900,21 @@ async function confirmReceipt() {
     }
   }
   if (!await checkConsumptionType()) return
+  if (detailsExceedHeader.value) {
+    const detailTotal = fmtAmt(detailsAmountTotal.value)
+    const headerTotal = fmtAmt(form.total)
+    const excess = fmtAmt(round2(detailsAmountTotal.value - total))
+    try {
+      await showConfirmDialog({
+        title: '明细合计大于票头总价',
+        message: `明细合计 ${detailTotal} 大于票头总价 ${headerTotal}，超出 ${excess}。是否仍按票头总价 ${headerTotal} 保存？`,
+        confirmButtonText: '按票头总价保存',
+        cancelButtonText: '返回核对',
+      })
+    } catch {
+      return
+    }
+  }
   if (submitting.value) return
   submitting.value = true
   try {
@@ -1347,8 +1321,8 @@ async function confirmReceipt() {
       <div class="card fade-up d2">
         <div class="card-title">📋 识别明细（{{ editableDetails.length }}项{{ detailLayerLabel }}）</div>
 
-        <!-- 明细合计与票面总额不一致时才提示，正常情况不占空间 -->
-        <div v-if="grossDiffVisible" class="diff-note">
+        <!-- 仅在明细合计大于票头总价时提示，正常情况不占空间 -->
+        <div v-if="detailsExceedHeader" class="diff-note">
           {{ diffNote }}
         </div>
 
