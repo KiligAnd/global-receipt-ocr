@@ -95,10 +95,8 @@ const form = reactive({
 const submitting = ref(false)
 const showTypePicker = ref(false)
 const showCountryPicker = ref(false)
-const startCity = ref(null)
 const destCity = ref(null)
 const showCityPicker = ref(false)
-const cityPickerTarget = ref('start')
 
 onMounted(async () => {
   // 先加载消费类型字典，保证新识别结果的 BIP 编码能映射成名称
@@ -411,8 +409,7 @@ const REVIEW_BAR = {
 const cityMissingText = computed(() => {
   if (!receipt.value) return ''
   const missing = []
-  if (!hasCity(startCity.value)) missing.push('出发城市')
-  if (!hasCity(destCity.value)) missing.push('到达城市')
+  if (!hasCity(destCity.value)) missing.push('发生城市')
   if (!missing.length) return ''
   return `${readonly.value ? '缺少' : '请补充'}${missing.join('和')}`
 })
@@ -458,22 +455,15 @@ const countryLabel = computed(() => {
   const c = COUNTRIES[form.country]
   return c ? `${c.flag} ${c.name}` : form.country
 })
-const cityPickerTitle = computed(() => (
-  cityPickerTarget.value === 'start' ? '选择出发城市' : '选择到达城市'
-))
-const cityPickerValue = computed(() => (
-  cityPickerTarget.value === 'start' ? startCity.value : destCity.value
-))
-const startCityLabel = computed(() => cityLabel(startCity.value, '请选择出发城市'))
-const destCityLabel = computed(() => cityLabel(destCity.value, '请选择到达城市'))
+const cityPickerTitle = computed(() => '选择发生城市')
+const cityPickerValue = computed(() => destCity.value)
+const destCityLabel = computed(() => cityLabel(destCity.value, '请选择发生城市'))
 
-function cityFromReceipt(record, kind) {
+function cityFromReceipt(record) {
   if (!record) return null
-  const prefix = kind === 'start' ? 'startCity' : 'destCity'
-  const snakePrefix = kind === 'start' ? 'start_city' : 'dest_city'
-  const id = record[`${prefix}Id`] ?? record[`${snakePrefix}_id`]
-  const code = record[`${prefix}Code`] ?? record[`${snakePrefix}_code`]
-  const name = record[`${prefix}Name`] ?? record[`${snakePrefix}_name`]
+  const id = record.destCityId ?? record.dest_city_id
+  const code = record.destCityCode ?? record.dest_city_code
+  const name = record.destCityName ?? record.dest_city_name
   if (!id && !code && !name) return null
   return {
     id: id != null ? String(id) : '',
@@ -493,10 +483,9 @@ function hasCity(city) {
   return Boolean(city && (city.id || city.code || city.name))
 }
 
-function openCityPicker(target) {
+function openCityPicker() {
   if (readonly.value || walletLocked.value) return
   if (!form.country) return showToast('请先选择出差国家')
-  cityPickerTarget.value = target
   showCityPicker.value = true
 }
 
@@ -508,15 +497,13 @@ function onCityPicked(city) {
       name: city.name ? String(city.name) : '',
     }
     : null
-  if (cityPickerTarget.value === 'start') startCity.value = picked
-  else destCity.value = picked
+  destCity.value = picked
 }
 
 function onCountryChange(country) {
   const next = country || ''
   if (next === form.country) return
   form.country = next
-  startCity.value = null
   destCity.value = null
   showCityPicker.value = false
 }
@@ -758,8 +745,7 @@ function applyDraft() {
   form.participants = r.participants || ''
   form.projectNo = r.projectNo || ''
   form.country = r.country || ''
-  startCity.value = cityFromReceipt(r, 'start')
-  destCity.value = cityFromReceipt(r, 'dest')
+  destCity.value = cityFromReceipt(r)
   // 消费类型：优先库里已落的中文名，其次识别建议，最后暂存值
   // 老数据存的是类别（material），转成该类别下第一个可选名称，保证下拉能匹配到选项
   const exactName = typeStore.nameOfCode(r.expenseTypeCode) || r.expenseTypeName || ''
@@ -861,8 +847,7 @@ async function confirmReceipt() {
   if (!Number.isFinite(total) || total <= 0) return showToast('请填写正确的总价')
   if (!form.date) return showToast('请选择日期')
   if (!form.country) return showToast('请选择出差国家')
-  if (!hasCity(startCity.value)) return showToast('出发城市不能为空')
-  if (!hasCity(destCity.value)) return showToast('到达城市不能为空')
+  if (!hasCity(destCity.value)) return showToast('发生城市不能为空')
   // 消费类型必填：字典异常导致空值时拦截，让业务员先选类型
   if (!form.expenseType) {
     showToast('请选择消费类型')
@@ -952,9 +937,6 @@ async function confirmReceipt() {
         page: receipt.value.page,
         exchangeRate: manualRateData.value?.rate ?? null,
         exchangeRateDate: manualRateData.value?.rateDate ?? null,
-        startCityId: startCity.value?.id || null,
-        startCityCode: startCity.value?.code || null,
-        startCityName: startCity.value?.name || null,
         destCityId: destCity.value?.id || null,
         destCityCode: destCity.value?.code || null,
         destCityName: destCity.value?.name || null,
@@ -1024,9 +1006,6 @@ async function confirmReceipt() {
       // PUT /update 只允许给未锁定汇率的票据补填；已锁定由后端返回 RATE_LOCKED
       exchangeRate: rateMissing.value ? Number(manualRate.value) : null,
       exchangeRateDate: rateMissing.value ? manualRateDate.value : null,
-      startCityId: startCity.value?.id || null,
-      startCityCode: startCity.value?.code || null,
-      startCityName: startCity.value?.name || null,
       destCityId: destCity.value?.id || null,
       destCityCode: destCity.value?.code || null,
       destCityName: destCity.value?.name || null,
@@ -1151,23 +1130,14 @@ async function confirmReceipt() {
           </div>
         </div>
 
-        <div class="srow">
+        <div class="srow single">
           <div class="form-group">
-            <label class="form-label">出发城市 <span class="req-star">*</span></label>
-            <input
-              class="form-input picker-input"
-              readonly
-              :value="startCityLabel"
-              @click="openCityPicker('start')"
-            >
-          </div>
-          <div class="form-group">
-            <label class="form-label">到达城市 <span class="req-star">*</span></label>
+            <label class="form-label">发生城市 <span class="req-star">*</span></label>
             <input
               class="form-input picker-input"
               readonly
               :value="destCityLabel"
-              @click="openCityPicker('dest')"
+              @click="openCityPicker"
             >
           </div>
         </div>
@@ -1661,6 +1631,7 @@ async function confirmReceipt() {
 .sheet-title { font-size: 16px; font-weight: 600; }
 .sheet-close { border: none; background: none; font-size: 16px; color: var(--text-tertiary); padding: 4px; cursor: pointer; }
 .srow { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.srow.single { grid-template-columns: 1fr; }
 .sfield { margin-bottom: 12px; }
 .slabel { display: block; font-size: 12px; color: var(--text-secondary); margin-bottom: 5px; }
 .sheet-rmb {

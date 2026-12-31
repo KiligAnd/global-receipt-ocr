@@ -140,9 +140,6 @@ export const api = {
     if (data.bizType != null) body.bizType = data.bizType
     if (data.participants != null) body.participants = data.participants
     if (data.projectNo != null) body.projectNo = data.projectNo
-    if (data.startCityId != null) body.startCityId = data.startCityId
-    if (data.startCityCode != null) body.startCityCode = data.startCityCode
-    if (data.startCityName != null) body.startCityName = data.startCityName
     if (data.destCityId != null) body.destCityId = data.destCityId
     if (data.destCityCode != null) body.destCityCode = data.destCityCode
     if (data.destCityName != null) body.destCityName = data.destCityName

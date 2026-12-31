@@ -367,9 +367,6 @@ export function receiptDraftToSavePayload(source = {}) {
     page: numberOrNull(source.page),
     exchange_rate: numberOrNull(source.exchangeRate),
     exchange_rate_date: textOrNull(source.exchangeRateDate),
-    start_city_id: textOrNull(source.startCityId),
-    start_city_code: textOrNull(source.startCityCode),
-    start_city_name: textOrNull(source.startCityName),
     dest_city_id: textOrNull(source.destCityId),
     dest_city_code: textOrNull(source.destCityCode),
     dest_city_name: textOrNull(source.destCityName),
@@ -386,9 +383,6 @@ export function receiptDraftToSavePayload(source = {}) {
   if (payload.page == null) delete payload.page
   if (payload.exchange_rate == null) delete payload.exchange_rate
   if (payload.exchange_rate_date == null) delete payload.exchange_rate_date
-  if (payload.start_city_id == null) delete payload.start_city_id
-  if (payload.start_city_code == null) delete payload.start_city_code
-  if (payload.start_city_name == null) delete payload.start_city_name
   if (payload.dest_city_id == null) delete payload.dest_city_id
   if (payload.dest_city_code == null) delete payload.dest_city_code
   if (payload.dest_city_name == null) delete payload.dest_city_name
