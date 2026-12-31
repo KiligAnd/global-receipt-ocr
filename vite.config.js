@@ -7,8 +7,8 @@ import vue from '@vitejs/plugin-vue'
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const GATEWAY_TARGET = env.VITE_PROXY_URL || env.BIP_GATEWAY
-  // 只把 AI 辅助审核分享接口代理到 8080 分享服务，其他接口仍走测试环境
-  const AI_REVIEW_TARGET = env.VITE_AI_REVIEW_PROXY_URL || 'http://localhost:8080'
+  // AI 辅助审核分享接口也转发到 BIP 网关，转发时去掉 /ai-review-api 前缀
+  const AI_REVIEW_TARGET = env.VITE_AI_REVIEW_PROXY_URL || 'https://uat-bip.cei1958.com'
 
   return {
     plugins: [vue()],
@@ -32,9 +32,17 @@ export default defineConfig(({ mode }) => {
             })
           },
         },
+        // AI 辅助审核分享接口：同样是 BIP 网关，转发前也要移除 referer/origin
         '/ai-review-api': {
           target: AI_REVIEW_TARGET,
           changeOrigin: true,
+          secure: true,
+          configure: (proxy) => {
+            proxy.on('proxyReq', (proxyReq) => {
+              proxyReq.removeHeader('referer')
+              proxyReq.removeHeader('origin')
+            })
+          },
           rewrite: (path) => path.replace(/^\/ai-review-api/, ''),
         },
       },

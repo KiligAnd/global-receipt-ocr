@@ -14,13 +14,13 @@ import {
   receiptDraftToSavePayload,
 } from '@/services/contract'
 import { useReceiptStore } from '@/stores/receipt'
-import { useTripStore } from '@/stores/trip'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
+import { publishAiReviewShare, getAiReviewLink } from '@/services/aiReviewShareApi'
+import { copyToClipboard } from '@/utils/aiReviewShare'
 
 const route = useRoute()
 const router = useRouter()
 const receiptStore = useReceiptStore()
-const tripStore = useTripStore()
 const typeStore = useConsumptionTypeStore()
 
 // 票据详情统一走这个页面：
@@ -113,8 +113,6 @@ onMounted(async () => {
   await loadReceipt(id.value)
   if (!receipt.value) return router.replace('/receipt/new')
   applyDraft()
-  // 只读票据需要显示所属行程名称，待确认流程不额外拉接口
-  if (readonly.value) tripStore.fetchTrips()
 })
 
 // ===== 汇率：服务端取，业务员只读 =====
@@ -264,58 +262,9 @@ async function retryWallet() {
   }
 }
 
-// ===== 只读票据的行程与删除操作（原票据弹层能力，迁到这里）=====
-const showTripSheet = ref(false)
-const assigning = ref(false)
+// ===== 只读票据的删除与重试操作 =====
 const deleting = ref(false)
 const retrying = ref(false)
-
-const assignableTrips = computed(() => tripStore.trips.filter((t) => t.status === 'active'))
-const tripName = computed(() => tripStore.trips.find((t) => t.id === receipt.value?.tripId)?.title || '')
-const tripActions = computed(() => {
-  const r = receipt.value
-  if (!r) return []
-  const acts = []
-  if (r.tripId) acts.push({ name: '移出当前行程', tripId: 'REMOVE', color: '#e8463a' })
-  for (const t of assignableTrips.value) {
-    if (t.id === r.tripId) continue
-    acts.push({ name: t.title, subname: `${t.num} · ${t.count}张`, tripId: t.id })
-  }
-  acts.push({ name: '➕ 新建行程', tripId: 'NEW' })
-  return acts
-})
-
-function openTripSheet() {
-  const s = receipt.value?.status
-  if (s !== 'confirmed' && s !== 'used') return showToast('票据确认核算后才可归集行程')
-  showTripSheet.value = true
-}
-
-async function onTripSelect(action) {
-  showTripSheet.value = false
-  if (!action?.tripId || assigning.value || !receipt.value) return
-  if (action.tripId === 'NEW') {
-    router.push(`/trip/new?receiptId=${receipt.value.id}`)
-    return
-  }
-  assigning.value = true
-  try {
-    if (action.tripId === 'REMOVE') {
-      await api.removeTripReceipt(receipt.value.tripId, receipt.value.id)
-      receipt.value.tripId = null
-      showToast('已移出行程')
-    } else {
-      const res = await api.addTripReceipts(action.tripId, [receipt.value.id])
-      receipt.value.tripId = action.tripId
-      showToast(res.movedFrom?.length ? `已归集（从${res.movedFrom.length}个行程移入）` : '已归集')
-    }
-    tripStore.fetchTrips(true)
-  } catch (e) {
-    showToast(e.message || '操作失败')
-  } finally {
-    assigning.value = false
-  }
-}
 
 async function deleteReceipt() {
   if (!receipt.value || deleting.value) return
@@ -839,6 +788,37 @@ async function saveDraftReceipt(payload, requestId) {
   }
 }
 
+// 生成辅助审核链接：票据确认成功、或改票后重建时调用
+// 内容由后端按票据实时组装，这里只传票据ID；返回是否生成成功，供调用方决定提示文案
+async function generateAiReviewLink(receiptId) {
+  if (!receiptId) return false
+  try {
+    await publishAiReviewShare({ receiptId: String(receiptId) })
+    return true
+  } catch (e) {
+    console.warn('[ai-review] 辅助审核链接生成失败', e?.message)
+    return false
+  }
+}
+
+// 复制辅助审核链接：先查当前有效链接，查不到才生成，避免把财务手里的旧链接作废
+async function copyAiReviewLink() {
+  const receiptId = String(receipt.value?.id || '')
+  if (!receiptId) return showToast('票据信息缺失，无法获取链接')
+  try {
+    let link = null
+    try {
+      link = await getAiReviewLink(receiptId)
+    } catch {
+      link = await publishAiReviewShare({ receiptId })
+    }
+    await copyToClipboard(link.shortUrl)
+    showToast('辅助审核链接已复制，可直接发给财务')
+  } catch (e) {
+    showToast(e.message || '获取辅助审核链接失败')
+  }
+}
+
 // 确认核算：草稿走保存识别票据接口，已有票据走原确认流程
 async function confirmReceipt() {
   if (readonly.value) return showToast('已入库票据不可修改')
@@ -962,6 +942,8 @@ async function confirmReceipt() {
       if (confirmed.walletStatus === 'FAILED') showToast('个人账单生成失败，可重试')
       else if (confirmed.walletStatus === 'UNKNOWN') showToast('个人账单结果待核对')
       else if (confirmed.walletStatus === 'SUCCESS') showToast('个人账单已生成')
+      // 草稿确认即入库为已确认状态，这里补生成辅助审核链接（连续确认时不打断用户）
+      generateAiReviewLink(savedId)
       const nextDraft = receiptStore.advanceDraft()
       if (nextDraft) {
         if (savedSplitId && nextDraft.splitId !== savedSplitId) {
@@ -1017,6 +999,10 @@ async function confirmReceipt() {
     if (!editing.value && confirmed.walletStatus === 'FAILED') showToast('个人账单生成失败，可重试')
     else if (!editing.value && confirmed.walletStatus === 'UNKNOWN') showToast('个人账单结果待核对')
     else if (!editing.value && confirmed.walletStatus === 'SUCCESS') showToast('个人账单已生成')
+    // 首次确认后生成辅助审核链接；改票场景的重建在下面的修改分支里处理
+    if (!editing.value) {
+      generateAiReviewLink(confirmed.id)
+    }
     // 已确认票据的修改：保存后留在本页，回到只读展示
     if (editing.value) {
       receipt.value = confirmed
@@ -1024,7 +1010,12 @@ async function confirmReceipt() {
       editing.value = false
       rateInfo.value = null
       rateError.value = ''
-      showToast('修改已保存')
+      // 改票时后端已经把该票据的旧审核链接全部作废，这里立刻重建一条，
+      // 否则业务员手里的旧链接会打不开，还得自己去点按钮
+      const rebuilt = await generateAiReviewLink(confirmed.id)
+      showToast(rebuilt
+        ? '修改已保存，原审核链接已失效，新链接已生成，请重新复制发送'
+        : '修改已保存，原审核链接已失效，新链接生成失败，请点「辅助审核链接」重试')
       return
     }
     // 批量录入：队列未空时直接推进下一张确认，不跳转列表
@@ -1089,13 +1080,6 @@ async function confirmReceipt() {
           <StatusBadge v-if="readonly || editing" :status="receipt.status" />
           <span class="badge" :class="confBadge.cls">{{ confBadge.text }}</span>
         </span>
-      </div>
-
-      <!-- 已入库且已归集行程时，仅补充所属行程；人民币统一看顶部“人民币总价” -->
-      <div v-if="readonly && tripName" class="card fade-up">
-        <div class="detail-item">
-          <span class="di-label">所属行程</span><span class="di-value" style="color:var(--primary)">{{ tripName }}</span>
-        </div>
       </div>
 
       <!-- 复核路由状态条（PASS/WARNING/MANUAL_REVIEW + warnings 逐条列出） -->
@@ -1327,6 +1311,12 @@ async function confirmReceipt() {
         </template>
         <template v-else-if="readonly">
           <button v-if="canEdit" class="btn btn-primary" @click="startEdit">✏️ 修改</button>
+          <!-- 已确认票据：复制辅助审核链接给财务（没有链接时会自动生成一条） -->
+          <button
+            v-if="receipt.status === 'confirmed'"
+            class="btn btn-outline"
+            @click="copyAiReviewLink"
+          >🔗 辅助审核链接</button>
           <button
             v-if="receipt.status === 'failed'"
             class="btn btn-outline"
@@ -1335,10 +1325,6 @@ async function confirmReceipt() {
           >
             {{ retrying ? '提交中…' : '🔄 重试识别' }}
           </button>
-          <button
-            v-if="receipt.status === 'confirmed' || receipt.status === 'used'"
-            class="btn btn-outline" :disabled="assigning" @click="openTripSheet"
-          >🧳 {{ receipt.tripId ? '更换行程 / 移出' : '归入行程' }}</button>
           <button
             v-if="receipt.walletStatus === 'FAILED'"
             class="btn btn-outline"
@@ -1493,15 +1479,6 @@ async function confirmReceipt() {
       :actions="bizActions"
       cancel-text="取消"
       @select="pickBiz"
-    />
-
-    <!-- 只读票据：归入/移出行程 -->
-    <van-action-sheet
-      v-model:show="showTripSheet"
-      :actions="tripActions"
-      cancel-text="取消"
-      description="选择要归入的行程"
-      @select="onTripSelect"
     />
   </div>
 </template>

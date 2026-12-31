@@ -4,9 +4,9 @@ import { useRouter } from 'vue-router'
 import { showToast, showConfirmDialog } from 'vant'
 import { COUNTRIES } from '@/config/countries'
 import { useReceiptStore } from '@/stores/receipt'
-import { useTripStore } from '@/stores/trip'
 import { useConsumptionTypeStore } from '@/stores/consumptionType'
 import { api } from '@/services/api'
+import { publishAiReviewShare } from '@/services/aiReviewShareApi'
 import { fmtRmb } from '@/utils/format'
 import MultiSelectPicker from '@/components/common/MultiSelectPicker.vue'
 import ExpenseTypePicker from '@/components/common/ExpenseTypePicker.vue'
@@ -17,14 +17,12 @@ import ReceiptThumb from '@/components/common/ReceiptThumb.vue'
 
 const router = useRouter()
 const receiptStore = useReceiptStore()
-const tripStore = useTripStore()
 const typeStore = useConsumptionTypeStore()
 
 // ===== 顶部查询区 =====
-// 第一行：状态、行程、国家、一键清除；第二行：日期、消费类型、模糊查询、查询按钮
-// 四个筛选项都支持多选，交互统一为“底部弹层 + 搜索 + 勾选 + 确定”
+// 第一行：状态、国家、一键清除；第二行：日期、消费类型、模糊查询、查询按钮
+// 筛选项统一为“底部弹层 + 搜索 + 勾选 + 确定”
 const statuses = ref([])
-const tripFilters = ref([])
 const countriesFilter = ref([])
 const types = ref([])
 
@@ -35,7 +33,6 @@ const appliedKeyword = ref('') // 点“查询”后才生效，避免边输边�
 
 const showTypeFilter = ref(false)
 const showStatusPicker = ref(false)
-const showTripFilterPicker = ref(false)
 const showCountryFilter = ref(false)
 
 // 输入框被清空时同步清掉已生效的查询词，避免列表还停在上一次结果
@@ -50,7 +47,6 @@ function runQuery() {
 // 是否还有任何生效的筛选条件（决定清除按钮的可用状态）
 const hasActiveQuery = computed(() => {
   return statuses.value.length > 0 ||
-    tripFilters.value.length > 0 ||
     countriesFilter.value.length > 0 ||
     types.value.length > 0 ||
     !!dateFrom.value ||
@@ -58,10 +54,9 @@ const hasActiveQuery = computed(() => {
     !!appliedKeyword.value
 })
 
-// 一键清除全部条件：状态、行程、国家、类型、日期、关键字
+// 一键清除全部条件：状态、国家、类型、日期、关键字
 function clearAllQuery() {
   statuses.value = []
-  tripFilters.value = []
   countriesFilter.value = []
   types.value = []
   dateFrom.value = ''
@@ -72,9 +67,8 @@ function clearAllQuery() {
 
 // 本地汇率台账已下线：卡片只展示票据确认时存下的人民币总价
 
-onMounted(async () => {
+onMounted(() => {
   receiptStore.fetchReceipts(true)
-  tripStore.fetchTrips()
 })
 
 // ===== 下拉选项（统一多选）=====
@@ -85,11 +79,6 @@ const STATUS_FILTER_OPTIONS = [
   { value: 'confirmed', label: '已确认' },
   { value: 'used', label: '已使用' },
 ]
-
-const tripFilterOptions = computed(() => [
-  { value: 'none', label: '未归集' },
-  ...tripStore.trips.map((t) => ({ value: t.id, label: t.title })),
-])
 
 const countryFilterOptions = computed(() => Object.entries(COUNTRIES).map(([key, c]) => ({
   value: key,
@@ -108,10 +97,8 @@ function multiLabel(selected, options, emptyText, unit) {
 }
 
 const statusLabel = computed(() => multiLabel(statuses.value, STATUS_FILTER_OPTIONS, '全部状态', '个状态'))
-const tripLabel = computed(() => multiLabel(tripFilters.value, tripFilterOptions.value, '不限行程', '个行程'))
 const countryLabel = computed(() => multiLabel(countriesFilter.value, countryFilterOptions.value, '全部国家', '个国家'))
 
-const tripNameOf = (id) => tripStore.trips.find((t) => t.id === id)?.title || ''
 const walletLabel = (status) => ({
   SUCCESS: '账单已生成',
   FAILED: '账单失败',
@@ -124,16 +111,6 @@ const keywordLower = computed(() => appliedKeyword.value.toLowerCase())
 const filtered = computed(() => {
   return receiptStore.receipts.filter((r) => {
     if (statuses.value.length && !statuses.value.includes(r.status)) return false
-
-    // 行程：多选；勾了「未归集」表示只要没有行程的票据
-    if (tripFilters.value.length) {
-      const includeNone = tripFilters.value.includes('none')
-      if (r.tripId) {
-        if (!tripFilters.value.includes(r.tripId)) return false
-      } else if (!includeNone) {
-        return false
-      }
-    }
 
     if (countriesFilter.value.length && !countriesFilter.value.includes(r.country)) return false
     if (dateFrom.value && (!r.date || r.date < dateFrom.value)) return false
@@ -236,10 +213,6 @@ const selectedReceipts = computed(() =>
 const allPending = computed(() =>
   selectedReceipts.value.length > 0 && selectedReceipts.value.every((r) => r.status === 'pending')
 )
-const allAssignable = computed(() =>
-  selectedReceipts.value.length > 0 &&
-  selectedReceipts.value.every((r) => r.status === 'confirmed' && !r.listId)
-)
 const allEditable = computed(() =>
   selectedReceipts.value.length > 0 &&
   selectedReceipts.value.every((r) => r.status !== 'used' && !r.listId)
@@ -251,39 +224,37 @@ const batchBusy = ref(false)
 async function batchConfirm() {
   if (!allPending.value || batchBusy.value) return
   batchBusy.value = true
+  let confirmed = []
   try {
     const res = await api.batchConfirmReceipts(selectedIds.value)
+    // ok 里是票据视图对象，不是ID，取 id 字段
+    confirmed = res.ok || []
     await receiptStore.fetchReceipts(true)
     if (res.failed.length) {
-      showToast(`已确认 ${res.ok.length} 张，${res.failed.length} 张需逐张处理：${res.failed[0].reason}`)
+      showToast(`已确认 ${confirmed.length} 张，${res.failed.length} 张需逐张处理：${res.failed[0].reason}`)
     } else {
-      showToast(`已确认 ${res.ok.length} 张`)
+      showToast(`已确认 ${confirmed.length} 张`)
     }
     exitSelection()
   } catch (e) {
     showToast(e.message || '批量确认失败')
+    return
   } finally {
     batchBusy.value = false
   }
+  // 链接生成放在确认流程之外：串行执行、单张失败静默，避免拖住界面或把失败误报成"批量确认失败"
+  generateAiReviewLinksQuietly(confirmed.map((item) => item.id))
 }
 
-// 归入行程：只列进行中的行程，已推送/已归档不允许再加票
-const showTripPicker = ref(false)
-const assignableTrips = computed(() => tripStore.trips.filter((t) => t.status === 'active'))
-
-async function batchAssign(tripId) {
-  showTripPicker.value = false
-  if (!tripId || batchBusy.value) return
-  batchBusy.value = true
-  try {
-    const res = await api.addTripReceipts(tripId, selectedIds.value)
-    await Promise.all([receiptStore.fetchReceipts(true), tripStore.fetchTrips(true)])
-    showToast(`已归集 ${res.added} 张${res.movedFrom?.length ? `，${res.movedFrom.length} 张从其它行程移入` : ''}`)
-    exitSelection()
-  } catch (e) {
-    showToast(e.message || '归集失败')
-  } finally {
-    batchBusy.value = false
+// 批量场景下的链接生成：后端按票实时组装内容，这里只需要逐张触发一次
+async function generateAiReviewLinksQuietly(receiptIds) {
+  for (const receiptId of receiptIds) {
+    if (!receiptId) continue
+    try {
+      await publishAiReviewShare({ receiptId: String(receiptId) })
+    } catch {
+      // 票据本身已确认成功，链接失败只忽略
+    }
   }
 }
 
@@ -346,13 +317,10 @@ async function retryWalletOne(r) {
 
 <template>
   <div class="page-body with-tab" :class="{ 'has-batch-bar': selectionMode }">
-    <!-- 第一行：状态 / 行程 / 国家 / 一键清除 -->
+    <!-- 第一行：状态 / 国家 / 一键清除 -->
     <div class="query-row1">
       <button class="dd-btn" :class="{ active: statuses.length > 0 }" type="button" @click="showStatusPicker = true">
         <span class="dd-text">{{ statusLabel }}</span><span class="dd-arrow">▾</span>
-      </button>
-      <button class="dd-btn" :class="{ active: tripFilters.length > 0 }" type="button" @click="showTripFilterPicker = true">
-        <span class="dd-text">{{ tripLabel }}</span><span class="dd-arrow">▾</span>
       </button>
       <button class="dd-btn" :class="{ active: countriesFilter.length > 0 }" type="button" @click="showCountryFilter = true">
         <span class="dd-text">{{ countryLabel }}</span><span class="dd-arrow">▾</span>
@@ -420,10 +388,6 @@ async function retryWalletOne(r) {
             <span>{{ r.date || '无日期' }}</span>
             <span class="dot">·</span>
             <span>{{ typeStore.iconOf(r.expenseType) }} {{ typeStore.labelOf(r.expenseType) }}</span>
-            <template v-if="r.tripId">
-              <span class="dot">·</span>
-              <span class="rc-trip">{{ tripNameOf(r.tripId) }}</span>
-            </template>
             <template v-if="r.status === 'used' && r.usedIn">
               <span class="dot">·</span>
               <span class="rc-listno">{{ r.usedIn }}</span>
@@ -469,9 +433,6 @@ async function retryWalletOne(r) {
       <button class="bb-btn" type="button" :disabled="!allPending || batchBusy" @click="batchConfirm">
         <span class="bb-ico">✅</span><span>确认</span>
       </button>
-      <button class="bb-btn" type="button" :disabled="!allAssignable || batchBusy" @click="showTripPicker = true">
-        <span class="bb-ico">🧳</span><span>归入行程</span>
-      </button>
       <button class="bb-btn danger" type="button" :disabled="!allEditable || batchBusy" @click="batchDelete">
         <span class="bb-ico">🗑️</span><span>删除</span>
       </button>
@@ -480,7 +441,7 @@ async function retryWalletOne(r) {
     <FloatAddButton to="/receipt/new" />
 
     <ExpenseTypePicker v-model:show="showTypeFilter" v-model="types" />
-    <!-- 状态 / 行程 / 国家：与消费类型同一套多选弹层 -->
+    <!-- 状态 / 国家：与消费类型同一套多选弹层 -->
     <MultiSelectPicker
       v-model:show="showStatusPicker"
       v-model="statuses"
@@ -490,29 +451,12 @@ async function retryWalletOne(r) {
       empty-text="没有匹配的状态"
     />
     <MultiSelectPicker
-      v-model:show="showTripFilterPicker"
-      v-model="tripFilters"
-      title="按所属行程筛选"
-      placeholder="搜索行程"
-      :options="tripFilterOptions"
-      empty-text="没有匹配的行程"
-    />
-    <MultiSelectPicker
       v-model:show="showCountryFilter"
       v-model="countriesFilter"
       title="按国家筛选"
       placeholder="搜索国家 / 币种，如：菲律宾、PHP"
       :options="countryFilterOptions"
       empty-text="没有匹配的国家"
-    />
-
-    <!-- 批量归入行程 -->
-    <van-action-sheet
-      v-model:show="showTripPicker"
-      :actions="assignableTrips.map(t => ({ name: t.title, subname: `${t.num} · ${t.count}张`, tripId: t.id }))"
-      cancel-text="取消"
-      description="选择要归入的行程（仅进行中的行程）"
-      @select="(a) => batchAssign(a.tripId)"
     />
   </div>
 </template>
@@ -707,7 +651,6 @@ async function retryWalletOne(r) {
   white-space: nowrap;
 }
 .rc-meta .dot { color: var(--text-tertiary); }
-.rc-trip { overflow: hidden; text-overflow: ellipsis; }
 .rc-listno {
   padding: 0 6px;
   border-radius: 8px;

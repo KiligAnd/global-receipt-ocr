@@ -1,23 +1,25 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { ownerStorage } from '@/utils/owner'
+import { readLoginCode } from '@/utils/runtime'
 import { tryDevAutoLogin } from '@/services/gateway'
+import { resolveEntryLogin } from '@/services/entryAuth'
 
+// 本标票据采集只保留四类页面：录入、批量录入、确认、票据库
 const routes = [
   { path: '/', name: 'home', component: () => import('@/views/home/index.vue'), meta: { tab: 'home', title: '首页' } },
-  { path: '/login', name: 'login', component: () => import('@/views/login/index.vue'), meta: { title: '登录' } },
+  // 环境异常页：换不到账号时唯一的落脚点，不提供登录入口
+  { path: '/error', name: 'error', component: () => import('@/views/error/index.vue'), meta: { title: '环境异常' } },
   { path: '/receipt/new', name: 'receipt-new', component: () => import('@/views/receipt-new/index.vue'), meta: { title: '录入票据' } },
   { path: '/receipt/batch', name: 'receipt-batch', component: () => import('@/views/receipt-batch/index.vue'), meta: { title: '批量录入票据' } },
   { path: '/receipt/confirm', name: 'receipt-confirm', component: () => import('@/views/receipt-confirm/index.vue'), meta: { title: '确认识别结果' } },
   { path: '/receipts', name: 'receipts', component: () => import('@/views/receipts/index.vue'), meta: { tab: 'receipts', title: '票据库' } },
-  { path: '/trips', name: 'trips', component: () => import('@/views/trips/index.vue'), meta: { title: '我的行程' } },
-  { path: '/trip/new', name: 'trip-new', component: () => import('@/views/trip-new/index.vue'), meta: { title: '创建行程' } },
-  { path: '/trip/:id', name: 'trip-detail', component: () => import('@/views/trip-detail/index.vue'), meta: { title: '行程详情' } },
-  { path: '/list/new', name: 'list-new', component: () => import('@/views/list-new/index.vue'), meta: { title: '创建费用清单' } },
-  { path: '/list/:id', name: 'list-detail', component: () => import('@/views/list-detail/index.vue'), meta: { title: '清单详情' } },
-  // 本地临时停用，待 AI 审核分享页及依赖补齐后恢复。
-  // { path: '/ai-review/share', name: 'ai-review-share', component: () => import('@/views/ai-review/share.vue'), meta: { title: 'AI辅助审核', public: true } },
-  { path: '/lists', name: 'lists', component: () => import('@/views/lists/index.vue'), meta: { tab: 'lists', title: '我的清单' } },
-  { path: '/me', name: 'me', component: () => import('@/views/me/index.vue'), meta: { tab: 'me', title: '我的' } },
+  // 辅助审核分享页：财务通过链接直接打开，不校验登录身份
+  {
+    path: '/ai-review/:token',
+    name: 'ai-review',
+    component: () => import('@/views/ai-review/share.vue'),
+    meta: { title: '辅助审核', public: true },
+  },
 ]
 
 const router = createRouter({
@@ -25,17 +27,23 @@ const router = createRouter({
   routes,
 })
 
-// 身份来源：手机号换 ownerId 后存本地，没有 ownerId 一律先去登录页
-// 开发期若开启 VITE_DEV_BYPASS_AUTH，会先用默认手机号自动登录一次
+// 身份来源：优先用工作台入口带的 code 自动换人，否则用 .env 的测试手机号直连
+// 两条路都失败就进环境异常页展示原因，不再有登录页
 router.beforeEach(async (to) => {
-  // 公开分享页不依赖登录态，必须先放行
+  if (to.name === 'error') return true
+  // 公开页面（辅助审核分享）不校验身份，财务不在本系统登录
   if (to.meta.public) return true
-  if (to.name === 'login') return true
+
+  const entryCode = readLoginCode().code
+  if (entryCode) {
+    const result = await resolveEntryLogin()
+    if (result.ok) return true
+    return { name: 'error' }
+  }
+
   if (ownerStorage.get()) return true
   if (await tryDevAutoLogin()) return true
-  // 清单/我的入口暂时收敛；路由保留，便于后续新方案恢复
-  if (to.meta.tab === 'lists' || to.meta.tab === 'me') return { name: 'home' }
-  return { name: 'login', query: { redirect: to.fullPath } }
+  return { name: 'error' }
 })
 
 router.afterEach((to) => {

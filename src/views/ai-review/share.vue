@@ -3,8 +3,10 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { showImagePreview } from 'vant'
 import { getAiReviewShare } from '@/services/aiReviewShareApi'
+import { resolveGatewayUrl } from '@/services/gateway'
 import { decodePayload } from '@/utils/aiReviewShare'
-import { fmtMoney, fmtRmb, fmtTs } from '@/utils/format'
+import { COUNTRIES } from '@/config/countries'
+import { CURRENCY_INFO, fmtMoney, fmtRmb, fmtTs } from '@/utils/format'
 
 const route = useRoute()
 const payload = ref(null)
@@ -13,12 +15,11 @@ const selectedIndex = ref(0)
 
 onMounted(async () => {
   try {
-    const token = route.query.token
+    // 优先读路由参数 /#/ai-review/{token}，兼容老的 ?token= 形式
+    const token = route.params.token || route.query.token
     if (token) {
-      // 8080 分享服务返回 { id, scope, title, payload, expiresAt }
-      const data = await getAiReviewShare(String(token))
-      const raw = data?.payload ?? data
-      payload.value = typeof raw === 'string' ? JSON.parse(raw) : raw
+      // 后端分享服务直接返回票据快照对象
+      payload.value = await getAiReviewShare(String(token))
     } else {
       payload.value = await decodePayload(route.query.d)
     }
@@ -28,26 +29,110 @@ onMounted(async () => {
   }
 })
 
-const isList = computed(() => payload.value?.scope === 'LIST' || Array.isArray(payload.value?.receipts))
-const receiptItems = computed(() => payload.value?.receipts || [])
-// 单票模式 current 就是 payload；清单模式 current 是选中的那张票
-const current = computed(() => (isList.value ? (receiptItems.value[selectedIndex.value] || {}) : payload.value))
-
-const list = computed(() => payload.value?.list || {})
-const summary = computed(() => payload.value?.summary || {})
-const receipt = computed(() => current.value?.receipt || {})
-const details = computed(() => current.value?.details || [])
-const history = computed(() => current.value?.history || [])
-const images = computed(() => current.value?.images || [])
-const checks = computed(() => current.value?.checks || [])
-const notes = computed(() => {
-  const own = current.value?.notes || []
-  const top = isList.value ? (payload.value?.notes || []) : []
-  return [...new Set([...top, ...own])]
+// 把后端单票快照适配成页面使用的结构。
+// 后端金额是最小货币单位（分），这里按币种小数位换算成元，再交给 fmtMoney 展示。
+const adapted = computed(() => {
+  const p = payload.value
+  if (!p) return null
+  const item = (p.items || [])[0] || {}
+  const decimals = CURRENCY_INFO[item.currency]?.decimals ?? 2
+  const toYuan = (minor) => (minor == null ? null : Number(minor) / Math.pow(10, decimals))
+  return {
+    scope: p.scope,
+    generatedAt: p.generatedAt,
+    receipt: {
+      id: item.receiptId,
+      num: item.receiptNum,
+      billDate: item.billDate,
+      merchant: item.merchant,
+      description: item.description,
+      bizType: item.bizType,
+      currency: item.currency,
+      total: toYuan(item.totalAmount),
+      taxAmount: toYuan(item.taxAmount),
+      projectNo: item.projectNo,
+      participants: item.participants,
+      status: item.receiptStatus,
+      warnings: item.warnings || [],
+      confidenceLevel: item.confidenceLevel,
+      // 快照目前没返回这些字段，先按常见命名都兼容一遍，后端补上后页面自动就能显示
+      rate: item.exchangeRate ?? item.rate ?? null,
+      amountCny: item.amountCny == null ? null : Number(item.amountCny) / 100,
+      expenseTypeLabel: item.expenseTypeName ?? item.expenseTypeLabel ?? item.expenseType ?? null,
+      countryLabel: item.countryName ?? item.countryLabel ?? item.country ?? null,
+      invoiceNo: item.invoiceNo ?? null,
+      remark: item.remark ?? null,
+      // 票级单价与数量：票据表里是"元"口径的字符串，直接转数字展示
+      unitPrice: item.unitPrice == null ? null : Number(item.unitPrice),
+      quantity: item.quantity == null ? null : Number(item.quantity),
+    },
+    details: (item.lineItems || []).map((line) => ({
+      lineNo: line.lineNo,
+      name: line.name,
+      nameZh: line.nameZh ?? null,
+      quantity: line.quantity,
+      unitPrice: line.unitPrice == null ? null : Number(line.unitPrice),
+      amount: toYuan(line.amount),
+      // 人民币金额固定 2 位小数，不跟原币小数位走
+      amountCny: line.amountCny == null ? null : Number(line.amountCny) / 100,
+      modified: line.modified === true || line.modified === 1,
+    })),
+    images: (item.images || []).map((image) => ({ page: image.page, url: image.url })),
+    checks: normalizeChecks(p.aiCheck && p.aiCheck.items),
+    duplicates: item.duplicates || [],
+    // 后端暂不提供修改留痕与字段级提示，页面按空数据处理
+    history: [],
+    notes: [],
+    fieldHints: [],
+    fieldChanges: {},
+    fieldConfidence: {},
+    people: {},
+  }
 })
+
+// 当前只支持单票分享，清单模式不再使用
+const isList = computed(() => false)
+const receiptItems = computed(() => [])
+const current = computed(() => adapted.value || {})
+
+const list = computed(() => ({}))
+const summary = computed(() => ({}))
+const receipt = computed(() => current.value.receipt || {})
+const details = computed(() => current.value.details || [])
+const history = computed(() => current.value.history || [])
+// 后端返回的是 https://网关域名/iuap-api-gateway/... 绝对地址，
+// 浏览器直连会因为没有 access_token 取不到图（实测返回「access_token不能为空」），
+// 所以这里只保留路径部分，再统一补上网关前缀与 access_token
+function toGatewayPath(url) {
+  if (!url) return ''
+  const matched = /^https?:\/\/[^/]+(\/.*)$/i.exec(url)
+  return matched ? matched[1] : url
+}
+
+const images = computed(() => (current.value.images || [])
+  .map((image) => resolveGatewayUrl(toGatewayPath(typeof image === 'string' ? image : image?.url)))
+  .filter(Boolean))
+const checks = computed(() => current.value.checks || [])
+const notes = computed(() => current.value.notes || [])
+const duplicates = computed(() => current.value.duplicates || [])
 const headerAmountCny = computed(() => (
   isList.value ? summary.value.totalCny : receipt.value.amountCny
 ))
+// 原币标识：总价、税额、明细金额都是原币口径，标题上带出币种，避免和人民币金额混淆
+const currencySuffix = computed(() => `（${receipt.value.currency || '原币'}）`)
+
+// 后端检查项契约：{ checkItem, level: BLOCK/WARN, detail }
+// 页面统一用 { key, status, label, text }，BLOCK 视为不通过、WARN 视为需核对
+const CHECK_STATUS = { PASS: 'pass', WARN: 'warn', FAIL: 'fail' }
+
+function normalizeChecks(rawChecks) {
+  return (rawChecks || []).map((check, index) => ({
+    key: check.key || check.fieldName || `check-${index}`,
+    status: check.status || CHECK_STATUS[check.result] || (check.level === 'BLOCK' ? 'fail' : 'warn'),
+    label: check.label || check.checkItem || '检查项',
+    text: check.text || [check.detail, check.evidence].filter(Boolean).join(' · '),
+  }))
+}
 
 const ACTION_LABELS = {
   CREATE: '创建',
@@ -56,11 +141,11 @@ const ACTION_LABELS = {
   DELETE: '删除',
 }
 
-const STATUS_LABELS = {
-  CONFIRMED: '已确认',
-  PENDING: '待确认',
-  IN_LIST: '已入清单',
-  USED: '已使用',
+// 国家后端可能给 TR 这类代码，统一转成中文名再展示
+function countryText(value) {
+  if (!value) return ''
+  const code = String(value).trim().toUpperCase()
+  return COUNTRIES[code]?.name || String(value)
 }
 
 const fields = computed(() => {
@@ -69,17 +154,14 @@ const fields = computed(() => {
     { key: 'date', label: '日期', value: r.billDate || '—' },
     { key: 'merchant', label: '商户', value: r.merchant || '—' },
     { key: 'expenseType', label: '消费类型', value: r.expenseTypeLabel || r.expenseType || '—' },
-    { key: 'bizType', label: '报销类型', value: r.bizTypeLabel || r.bizType || '—' },
-    { key: 'country', label: '国家', value: r.countryLabel || r.country || '—' },
+    { key: 'country', label: '国家', value: countryText(r.countryLabel || r.country) || '—' },
     { key: 'currency', label: '币种', value: r.currency || '—' },
+    { key: 'taxAmount', label: `税额${currencySuffix.value}`, value: r.taxAmount != null ? fmtMoney(r.taxAmount, r.currency) : '—' },
     { key: 'unitPrice', label: '单价', value: r.unitPrice != null ? fmtMoney(r.unitPrice, r.currency) : '—' },
     { key: 'quantity', label: '数量', value: r.quantity != null ? r.quantity : '—' },
-    { key: 'taxAmount', label: '税额', value: r.taxAmount != null ? fmtMoney(r.taxAmount, r.currency) : '—' },
-    { key: 'invoiceNo', label: '票据编号', value: r.invoiceNo || r.num || '—' },
     { key: 'projectNo', label: '项目或课题号', value: r.projectNo || '—' },
     { key: 'participants', label: '参与人', value: r.participants || '—' },
     { key: 'remark', label: '备注', value: r.remark || '—' },
-    { key: 'status', label: '状态', value: STATUS_LABELS[r.status] || r.status || '—' },
   ]
 })
 
@@ -151,15 +233,15 @@ function actorName(log) {
       <div class="ai-error-text">{{ error }}</div>
     </div>
 
-    <div v-else-if="payload" class="ai-shell">
+    <div v-else-if="adapted" class="ai-shell">
       <header class="ai-header">
         <div class="ai-header-main">
-          <div class="ai-list-title">{{ list.title || '费用清单' }}</div>
+          <div class="ai-list-title">{{ list.title || (isList ? '费用清单' : '票据辅助审核') }}</div>
           <div class="ai-list-meta">
             <span v-if="list.num">{{ list.num }}</span>
             <span v-if="isList">共 {{ receiptItems.length }} 张票</span>
             <span v-else-if="receipt.num">{{ receipt.num }}</span>
-            <span>生成于 {{ fmtTs(payload.generatedAt) }}</span>
+            <span>生成于 {{ fmtTs(adapted.generatedAt) }}</span>
           </div>
         </div>
         <div class="ai-amount">
@@ -203,16 +285,15 @@ function actorName(log) {
             <div class="ai-image-note">点击图片可放大查看</div>
           </div>
           <div v-else class="ai-empty">
-            {{ payload.imagesOmitted ? '图片过大，已从分享数据中省略' : (isList ? '清单级分享暂不携带图片' : '未获取到票据图片') }}
+            {{ isList ? '清单级分享暂不携带图片' : '未获取到票据图片' }}
           </div>
-          <div v-if="payload.imageNote" class="ai-image-note">{{ payload.imageNote }}</div>
         </section>
 
         <section class="ai-card">
           <div class="ai-card-title">票据明细</div>
           <div class="ai-amount-strip">
             <div class="ai-amount-item">
-              <span>总价</span>
+              <span>总价{{ currencySuffix }}</span>
               <strong>{{ receipt.total != null ? fmtMoney(receipt.total, receipt.currency) : '—' }}</strong>
             </div>
             <div class="ai-amount-item">
@@ -273,6 +354,16 @@ function actorName(log) {
             </div>
           </div>
 
+          <div v-if="duplicates.length" class="ai-sub-block">
+            <div class="ai-sub-title">疑似重复</div>
+            <ul class="ai-warning-list">
+              <li v-for="(duplicate, index) in duplicates" :key="duplicate.receiptNum || index">
+                疑似与票据 {{ duplicate.receiptNum || '—' }} 重复
+                （{{ (duplicate.matchedFields || []).join('、') }}<template v-if="duplicate.merchantMatched === false">，商户名不一致</template>）
+              </li>
+            </ul>
+          </div>
+
           <div v-if="receipt.warnings && receipt.warnings.length" class="ai-sub-block">
             <div class="ai-sub-title">复核提示</div>
             <ul class="ai-warning-list">
@@ -299,8 +390,8 @@ function actorName(log) {
                 <th>明细</th>
                 <th>数量</th>
                 <th>单价</th>
-                <th>金额</th>
-                <th>行置信度</th>
+                <th>金额{{ currencySuffix }}</th>
+                <th>人民币金额</th>
                 <th>修改标记</th>
               </tr>
             </thead>
@@ -311,7 +402,7 @@ function actorName(log) {
                 <td>{{ detail.quantity ?? '—' }}</td>
                 <td>{{ detail.unitPrice != null ? fmtMoney(detail.unitPrice, receipt.currency) : '—' }}</td>
                 <td class="ai-strong">{{ fmtMoney(detail.amount, receipt.currency) }}</td>
-                <td>{{ detail.confidence != null ? detail.confidence : '—' }}</td>
+                <td>{{ detail.amountCny != null ? fmtRmb(detail.amountCny) : '—' }}</td>
                 <td>{{ detail.modified ? '已修改' : '—' }}</td>
               </tr>
             </tbody>

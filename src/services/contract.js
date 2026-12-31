@@ -40,30 +40,6 @@ export const RECEIPT_STATUS_TO_UI = {
   IN_LIST: 'used',
 }
 
-export const LIST_STATUS_TO_API = {
-  draft: 'SAVED',
-  pending_review: 'SAVED',
-  approved: 'SAVED',
-  rejected: 'REJECTED',
-  pushing: 'PUSHING',
-  pushed: 'PUSHED',
-}
-
-export const LIST_STATUS_TO_UI = {
-  SAVED: 'draft',
-  PUSHING: 'pushing',
-  PUSHED: 'pushed',
-  APPROVED: 'approved',
-  REJECTED: 'rejected',
-}
-
-export const TRIP_STATUS_TO_UI = {
-  ACTIVE: 'active',
-  GROUPED: 'grouped',
-  PUSHED: 'pushed',
-  ARCHIVED: 'archived',
-}
-
 // 页面历史枚举 → 后端枚举，兼容早期演示数据
 const UI_TO_ERP_EXPENSE = {
   lodging: 'ACCOMMODATION',
@@ -124,13 +100,6 @@ export const toUiExpenseType = (code) => {
   if (lower === 'meal') return 'living'
   return BIP_TO_UI_EXPENSE[value.toUpperCase()] || 'other'
 }
-
-// 本期只开放 3 个报销单类型
-export const REIMBURSE_TYPES = [
-  { code: 'RBSM006', label: '差旅费报销单' },
-  { code: 'RBSM005', label: '通用报销单' },
-  { code: 'RBSM034', label: '业务接待报账单' },
-]
 
 export function newRequestId() {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
@@ -389,46 +358,3 @@ export function receiptDraftToSavePayload(source = {}) {
   return payload
 }
 
-// 新契约清单 → 现有页面用的清单字段；金额按币种小数位还原
-export function listToView(l) {
-  if (!l) return l
-  const currencies = (l.currencies || []).map((c) => ({
-    ...c,
-    foreignTotal: toMajor(c.foreignTotal, c.currency),
-    rmbTotal: toMajor(c.rmbTotal, 'CNY'),
-  }))
-  const items = (l.items || []).map((it) => ({
-    ...it,
-    date: it.date ?? it.billDate ?? null,
-    desc: it.desc ?? it.description ?? '',
-    totalPrice: it.totalPrice != null ? it.totalPrice : toMajor(it.totalAmount, it.currency || l.currency),
-    rmb: it.rmb != null ? it.rmb : toMajor(it.rmbAmount ?? it.amountCny, 'CNY'),
-  }))
-  return {
-    ...l,
-    status: LIST_STATUS_TO_UI[l.listStatus] || l.status,
-    itemCount: l.itemCount ?? items.length,
-    items,
-    currencies,
-    totalRmb: toMajor(l.totalRmb, 'CNY'),
-  }
-}
-
-// 新契约行程 → 现有页面用的行程字段；金额合计按分币种累加
-export function tripToView(t, digitsMap = {}) {
-  if (!t) return t
-  const currencies = (t.currencies || []).map((c) => ({
-    ...c,
-    total: toMajor(c.total, c.currency),
-  }))
-  const primary = currencies[0]
-  return {
-    ...t,
-    status: TRIP_STATUS_TO_UI[t.tripStatus] || t.status,
-    count: t.receiptCount ?? t.count ?? 0,
-    currencies,
-    receipts: (t.receipts || []).map((r) => receiptToView(r, digitsMap)),
-    currency: t.currency ?? primary?.currency ?? null,
-    total: t.total ?? primary?.total ?? 0,
-  }
-}

@@ -2,12 +2,10 @@
 // 职责：路径与参数的业务语义、字段视图转换；传输与鉴权在 services/gateway.js
 import {
   detailsToItems,
-  listToView,
   newRequestId,
   receiptToView,
   toErpExpenseType,
   toMinor,
-  tripToView,
 } from './contract'
 import { normalizeConsumptionCatalog } from '@/config/expenseTypes'
 import { gatewayRequest, gatewayUrl, resolveGatewayUrl } from './gateway'
@@ -188,84 +186,6 @@ export const api = {
   deleteReceipts: (ids) =>
     gatewayRequest('/api/receipts/delete', { method: 'POST', body: { ids } }),
 
-  // ===== 费用清单 =====
-  listLists: async () => {
-    const rows = await fetchAllPages('/api/lists', 100)
-    return rows.map(listToView)
-  },
-  getList: async (id) => {
-    const d = await gatewayRequest(`/api/lists/${id}`)
-    return listToView(d)
-  },
-  createList: async (data) => {
-    // 页面按明细传 items，接口只收票据 ID；网关同路径判重，新建走 /create
-    const payload = {
-      title: data.title,
-      bizType: data.bizType,
-      projectNo: data.projectNo || null,
-      tripId: data.tripId || (Array.isArray(data.tripIds) && data.tripIds.length ? data.tripIds[0] : null),
-      receiptIds: data.receiptIds || (data.items || []).map((it) => it.receiptId).filter(Boolean),
-    }
-    const d = await gatewayRequest('/api/lists/create', { method: 'POST', body: payload })
-    return listToView(d)
-  },
-  updateList: async (id, data, ifMatch) => {
-    const payload = {
-      title: data.title,
-      bizType: data.bizType,
-      projectNo: data.projectNo || null,
-      receiptIds: data.receiptIds || (data.items || []).map((it) => it.receiptId).filter(Boolean),
-    }
-    const qs = ifMatch != null ? `?ifMatch=${ifMatch}` : ''
-    const d = await gatewayRequest(`/api/lists/${id}/update${qs}`, { method: 'PUT', body: payload, ifMatch })
-    return listToView(d)
-  },
-  deleteList: (id) => gatewayRequest(`/api/lists/${id}/delete`, { method: 'DELETE' }),
-  // 导出由浏览器直接下载：URL 需要带令牌与 ownerId（<a download> 无法带 Header）
-  listExportUrl: (id) => gatewayUrl(`/api/lists/${id}/export`),
-
-  // ===== 行程 =====
-  listTrips: async () => {
-    const digits = await ensureCurrencyDigits()
-    const page = await gatewayRequest('/api/trips?page=1&pageSize=100')
-    return (page?.items || []).map((t) => tripToView(t, digits))
-  },
-  getTrip: async (id) => {
-    const d = await gatewayRequest(`/api/trips/${id}`)
-    return tripToView(d, await ensureCurrencyDigits())
-  },
-  createTrip: async (data) => {
-    // 页面按单个国家录入，接口收国家数组
-    const payload = {
-      title: data.title,
-      purpose: data.purpose,
-      dateFrom: data.dateFrom,
-      dateTo: data.dateTo,
-      countries: data.countries || (data.country ? [data.country] : []),
-    }
-    const d = await gatewayRequest('/api/trips/create', { method: 'POST', body: payload })
-    return tripToView(d, await ensureCurrencyDigits())
-  },
-  updateTrip: async (id, data) => {
-    const payload = {
-      title: data.title,
-      purpose: data.purpose,
-      dateFrom: data.dateFrom,
-      dateTo: data.dateTo,
-      countries: data.countries || (data.country ? [data.country] : []),
-    }
-    const d = await gatewayRequest(`/api/trips/${id}/update`, { method: 'PUT', body: payload })
-    return tripToView(d, await ensureCurrencyDigits())
-  },
-  archiveTrip: async (id) => {
-    const d = await gatewayRequest(`/api/trips/${id}/archive`, { method: 'POST', body: {} })
-    return tripToView(d, await ensureCurrencyDigits())
-  },
-  deleteTrip: (id) => gatewayRequest(`/api/trips/${id}/delete`, { method: 'DELETE' }),
-  addTripReceipts: (id, receiptIds) =>
-    gatewayRequest(`/api/trips/${id}/receipts`, { method: 'POST', body: { receiptIds } }),
-  removeTripReceipt: (id, receiptId) => gatewayRequest(`/api/trips/${id}/receipts/${receiptId}`, { method: 'DELETE' }),
-
   // ===== 识别（新接口） =====
   recognizeVoucher: async (file, { fileName = 'receipt.jpg', timeout = 240000 } = {}) => {
     const form = new FormData()
@@ -336,16 +256,6 @@ export const api = {
   deletePdfSplit: (splitId) =>
     gatewayRequest(`/api/voucher/recognition/pdf/split/${encodeURIComponent(splitId)}/delete`, { method: 'DELETE' }),
 
-  // ===== 清单推送 =====
-  pushList: (id, data, ifMatch) =>
-    gatewayRequest(`/api/lists/${id}/push${ifMatch != null ? `?ifMatch=${ifMatch}` : ''}`, {
-      method: 'POST',
-      body: data,
-      ifMatch,
-      timeout: 60000,
-      retryOnTokenError: false,
-    }),
-  listPushStatus: (id) => gatewayRequest(`/api/lists/${id}/push-status`),
 }
 
 // 页面里其他来自接口的图片地址（多段预览、失败回退）统一走这里解析

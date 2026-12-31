@@ -7,12 +7,12 @@ const GATEWAY_BASE = String(import.meta.env.VITE_GATEWAY_BASE || '').replace(/\/
 // 身份接口不带业务前缀：/iuap-api-gateway/{租户}/api/users/by-mobile
 const IDENTITY_BASE = String(import.meta.env.VITE_IDENTITY_BASE || '').replace(/\/$/, '')
 
-// 需要按用户隔离的接口：票据、行程、清单、文件与识别结果
-const OWNER_PATH_RE = /^\/api\/(?:receipts|trips|lists|files|voucher\/recognition|voucher\/receipt|invoice\/receipt)([/?]|$)/
+// 需要按用户隔离的接口：票据、文件与识别结果
+const OWNER_PATH_RE = /^\/api\/(?:receipts|files|voucher\/recognition|voucher\/receipt|invoice\/receipt)([/?]|$)/
 const TOKEN_ERROR_RE = /token|access_token|未授权|认证|过期|invalid|310036/i
 
 // 新识别接口在网关上去掉了 /api 前缀：/api/voucher/* → /voucher/*，/api/invoice/* → /invoice/*
-// 其余接口（票据、行程、清单、文件）保留 /api
+// 其余接口（票据、文件）保留 /api
 function toGatewayPath(path) {
   if (path.startsWith('/api/voucher/')) return path.slice(4)
   if (path.startsWith('/api/invoice/')) return path.slice(4)
@@ -107,10 +107,10 @@ function isTokenError(error) {
   return TOKEN_ERROR_RE.test(`${error.code || ''} ${error.message || ''}`)
 }
 
-// 登录态彻底不可用：清掉 ownerId 回登录页，避免页面一直弹错误
-function gotoLogin() {
+// 登录态彻底不可用：清掉 ownerId 进环境异常页，避免页面一直弹错误
+function gotoErrorPage() {
   ownerStorage.clear()
-  if (!location.hash.startsWith('#/login')) location.hash = '#/login'
+  if (!location.hash.startsWith('#/error')) location.hash = '#/error'
 }
 
 // 令牌失效统一处理：清缓存、重取、只重试一次；重取后仍失败说明登录态失效
@@ -122,12 +122,12 @@ async function retryOnceOnTokenError(error, run) {
     return await run(freshToken)
   } catch (retryError) {
     if (!isTokenError(retryError)) throw retryError
-    gotoLogin()
-    throw new Error('登录状态已失效，请重新登录')
+    gotoErrorPage()
+    throw new Error('账号信息已失效，请从工作台重新进入')
   }
 }
 
-// 业务接口：自动带 access_token；收据/行程/清单等再带 ownerId
+// 业务接口：自动带 access_token；收据等再带 ownerId
 export async function gatewayRequest(path, options = {}) {
   const target = toGatewayPath(path)
   const withOwner = options.withOwner ?? OWNER_PATH_RE.test(path)
@@ -177,14 +177,6 @@ export async function loginByMobile(mobile) {
   ownerStorage.setMobile(phone)
   ownerStorage.setProfile(profile)
   return profile
-}
-
-export function currentOwnerId() {
-  return ownerStorage.get()
-}
-
-export function logoutOwner() {
-  ownerStorage.clear()
 }
 
 // 给地址补上令牌与 ownerId：图片、下载这类无法带 Header 的请求只能走 query
